@@ -2230,7 +2230,7 @@
         if (biome.id === 'lake')
             badges.push('<span class="px-2 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold">🌊 涉水減速(-30%)</span>');
         if (player.poisonTimer > 0)
-            badges.push(`<span class="px-2 py-0.5 rounded-full bg-lime-950/90 border border-lime-400 text-lime-300 text-[10px] font-bold">🧪 劇毒侵蝕(快使用) ${Math.ceil(player.poisonTimer)}s</span>`);
+            badges.push(`<span class="px-2 py-0.5 rounded-full bg-lime-950/90 border border-lime-400 text-lime-300 text-[10px] font-bold">🧪 劇毒侵蝕(每秒4滴持續6s) ${Math.ceil(player.poisonTimer)}s</span>`);
         dom.buffsBar.innerHTML = badges.join('');
 
         // 頂部安全區、Boss 獨立血條與生存警告
