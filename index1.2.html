@@ -1,0 +1,3291 @@
+<!DOCTYPE html>
+<!-- =========================================================================
+     《暗夜餘生 3D：開放世界殭屍生存》完整註解與參數可調版
+     架構說明：
+       1. <head> 與 <style>：版面 RWD、狙擊倍鏡、受傷/中毒特效與捲軸樣式
+       2. <body> HTML 結構：
+            - #game-canvas（3D 畫布）
+            - #mobile-touch-controls（手機左右半屏觸控與右下戰鬥按鈕）
+            - #hud-layer（小地圖、生命/護甲/體力/飽食/飲水、Boss 血條、準心）
+            - 各類全螢幕彈窗（主選單、暫停選單、戰術背包、黑市商店、大地圖、死亡結算）
+       3. <script> JavaScript 核心引擎：
+            - [區塊 1] GAME_CONFIG 參數設定總表（想改遊戲數值優先看這裡！）
+            - [區塊 2] 武器資料庫、商店物資、地形與地標定義
+            - [區塊 3] 遊戲狀態變數與 localStorage 存檔系統
+            - [區塊 4] Web Audio 程序化音效引擎（槍聲、爆頭、雨聲、怪物音效）
+            - [區塊 5] 空間雜湊網格（Spatial Grid）與高效碰撞系統
+            - [區塊 6] Three.js 3D 場景、公路標線、InstancedMesh 樹岩、安全區與地圖外 Boss 領域
+            - [區塊 7] 第一人稱手臂與武器模型、射擊、爆頭判定與 RPG 火箭跳
+            - [區塊 8] 喪屍 AI、深淵暴君 Boss 雙技能與 3D 磁吸戰利品掉落
+            - [區塊 9] 雷達小地圖（人物箭頭）與免捲動 64×64 戰爭迷霧大地圖
+            - [區塊 10] HUD 更新、背包/商店互動、雙模式操控綁定與主渲染迴圈
+     ========================================================================= -->
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <!-- 行動裝置視窗設定：禁止雙指縮放並相容手機瀏海安全區 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>暗夜餘生 3D：開放世界殭屍生存</title>
+    <!-- 載入 Tailwind CSS（UI 樣式）與 Three.js r128（WebGL 3D 引擎） -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        /* 引入 Inter 與思源黑體，確保中文字體與數字介面清晰 */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&family=Noto+Sans+TC:wght@400;700;900&display=swap');
+
+        /* 禁止長按選取文字與系統彈出選單，防止觸控操作時干擾遊戲 */
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        /* 鎖定 100dvh 滿版視窗並停用瀏覽器預設滑動手勢 */
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #050811;
+            font-family: 'Noto Sans TC', 'Inter', sans-serif;
+            touch-action: none;
+        }
+
+        /* 瀏覽器全螢幕模式撐滿可視範圍 */
+        html:fullscreen, body:fullscreen,
+        html:-webkit-full-screen, body:-webkit-full-screen {
+            width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+        }
+
+        /* 狙擊倍鏡暗角層 (z-15)：故意低於手機按鍵層 (z-20)，確保開鏡後依然看得到關鏡與開火鍵 */
+        #sniper-scope {
+            position: fixed;
+            inset: 0;
+            z-index: 15;
+            pointer-events: none;
+            background: radial-gradient(circle at center, transparent 26%, rgba(2, 6, 15, 0.92) 48%, rgba(0, 0, 0, 0.99) 72%);
+        }
+        /* 狙擊鏡十字瞄準線 */
+        #sniper-scope::before,
+        #sniper-scope::after {
+            content: '';
+            position: absolute;
+            background: rgba(56, 189, 248, 0.55);
+        }
+        #sniper-scope::before { top: 50%; left: 15%; right: 15%; height: 1px; }
+        #sniper-scope::after  { left: 50%; top: 15%; bottom: 15%; width: 1px; }
+
+        /* 受傷邊緣紅光特效層 (z-14) */
+        #damage-vignette {
+            position: fixed;
+            inset: 0;
+            z-index: 14;
+            pointer-events: none;
+            background: radial-gradient(circle at center, transparent 52%, rgba(220, 38, 38, 0.65) 100%);
+            opacity: 0;
+            transition: opacity 0.15s ease-out;
+        }
+
+        /* 中毒邊緣綠霧特效層 (z-13) */
+        #poison-vignette {
+            position: fixed;
+            inset: 0;
+            z-index: 13;
+            pointer-events: none;
+            background: radial-gradient(circle at center, transparent 58%, rgba(16, 185, 129, 0.45) 100%);
+            opacity: 0;
+            transition: opacity 0.25s ease-out;
+        }
+
+        /* 電腦版操控指南的立體鍵帽樣式 */
+        kbd {
+            display: inline-block;
+            padding: 2px 7px;
+            font-size: 11px;
+            font-weight: 700;
+            line-height: 1.4;
+            color: #f8fafc;
+            background-color: #1e293b;
+            border: 1px solid #475569;
+            border-bottom-width: 3px;
+            border-radius: 6px;
+            font-family: 'Inter', monospace;
+        }
+
+        /* 背包與商店捲軸美化 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); border-radius: 8px; }
+        ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.7); border-radius: 8px; }
+    </style>
+</head>
+<body class="text-slate-100">
+
+    <!-- ==================== 1. 3D 畫布與全螢幕狀態特效層 ==================== -->
+    <canvas id="game-canvas"></canvas>
+    <div id="damage-vignette"></div>
+    <div id="poison-vignette"></div>
+    <div id="sniper-scope" style="display: none;">
+        <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full border border-sky-400"></div>
+    </div>
+
+    <!-- ==================== 2. 手機雙區觸控控制層 (z-20) ==================== -->
+    <div id="mobile-touch-controls" class="fixed inset-0 z-20 pointer-events-none" style="display: none;">
+        <!-- 左半螢幕：浮動搖桿移動區，外圈與內圓均使用絕對定位精準置中 -->
+        <div id="touch-move-zone" class="absolute top-0 left-0 w-1/2 h-full pointer-events-auto">
+            <div id="joystick-base" class="absolute bottom-8 left-8 w-32 h-32 rounded-full bg-slate-900/45 border-2 border-slate-400/40 backdrop-blur-sm shadow-lg transition-opacity duration-150">
+                <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 rounded-full border border-dashed border-slate-400/30 pointer-events-none"></div>
+                <div id="joystick-knob" class="absolute top-1/2 left-1/2 w-12 h-12 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 border-2 border-white/80 shadow-xl pointer-events-none" style="transform: translate(-50%, -50%);"></div>
+            </div>
+        </div>
+
+        <!-- 右半螢幕：滑動旋轉 360 度視角區 -->
+        <div id="touch-look-zone" class="absolute top-0 left-1/2 w-1/2 h-full pointer-events-auto"></div>
+
+        <!-- 右下角戰鬥按鈕群（按住開火時拖曳也能微調瞄準視角） -->
+        <div class="absolute bottom-5 right-5 flex flex-col items-end gap-3 pointer-events-none z-30">
+            <div class="flex items-center gap-2.5 pointer-events-auto">
+                <button id="btn-mobile-sprint" class="w-12 h-12 rounded-full bg-slate-800/80 active:bg-amber-600 border border-slate-500/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold">
+                    <span>⚡</span><span class="text-[10px]">衝刺</span>
+                </button>
+                <button id="btn-mobile-aim" class="w-14 h-12 rounded-2xl bg-sky-900/80 active:bg-sky-600 border border-sky-400/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold">
+                    <span id="mobile-aim-icon">🔭</span><span id="mobile-aim-label" class="text-[10px]">開鏡</span>
+                </button>
+                <button id="btn-mobile-grenade" class="w-12 h-12 rounded-full bg-slate-800/80 active:bg-lime-600 border border-slate-500/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold">
+                    <span>💣</span><span id="mobile-grenade-count" class="text-[10px]">2</span>
+                </button>
+            </div>
+            <div class="flex items-end gap-3 pointer-events-auto">
+                <button id="btn-mobile-reload" class="w-14 h-14 rounded-full bg-slate-800/85 active:bg-indigo-600 border border-slate-400/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold">
+                    <span>🔄</span><span class="text-[10px]">換彈</span>
+                </button>
+                <button id="btn-mobile-jump" class="w-14 h-14 rounded-full bg-slate-800/85 active:bg-emerald-600 border border-slate-400/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold">
+                    <span>⬆️</span><span class="text-[10px]">跳躍</span>
+                </button>
+                <button id="btn-mobile-fire" class="w-20 h-20 rounded-full bg-gradient-to-br from-rose-500 to-red-700 active:scale-95 border-2 border-rose-200/80 flex flex-col items-center justify-center shadow-2xl text-sm font-black">
+                    <span class="text-xl">🔥</span><span class="text-xs">開火</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 3. 遊戲內 HUD 抬頭顯示器層 (z-30) ==================== -->
+    <div id="hud-layer" class="fixed inset-0 z-30 pointer-events-none" style="display: none;">
+        <!-- 左上角：旋轉雷達小地圖 + 生存五項數值欄 + Buff/Debuff 狀態列 -->
+        <div class="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">
+            <div class="flex items-start gap-2.5">
+                <div id="minimap-container" class="relative w-28 h-28 rounded-full bg-slate-950/85 border-2 border-emerald-500/60 shadow-xl overflow-hidden flex-shrink-0">
+                    <canvas id="minimap-canvas" class="w-full h-full block"></canvas>
+                    <div id="hud-biome-badge" class="absolute bottom-1 inset-x-0 text-center text-[9px] font-bold text-emerald-300/95 bg-slate-950/60 pointer-events-none">🌿 中央草原</div>
+                </div>
+
+                <div id="hud-stats-panel" class="bg-slate-950/75 backdrop-blur-md border border-slate-700/70 rounded-2xl p-2.5 shadow-xl min-w-[168px] space-y-1.5">
+                    <div>
+                        <div class="flex justify-between text-[11px] font-bold">
+                            <span class="text-rose-400">❤️ 生命</span><span id="hud-hp-text">100 / 100</span>
+                        </div>
+                        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                            <div id="hud-hp-bar" class="h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-150" style="width: 100%;"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between text-[11px] font-bold">
+                            <span class="text-indigo-400">🛡️ 護甲</span><span id="hud-armor-text">50 / 100</span>
+                        </div>
+                        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                            <div id="hud-armor-bar" class="h-full bg-gradient-to-r from-indigo-600 to-sky-400 transition-all duration-150" style="width: 50%;"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between text-[10px] font-semibold">
+                            <span class="text-amber-300">⚡ 體力</span><span id="hud-stamina-text">100%</span>
+                        </div>
+                        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                            <div id="hud-stamina-bar" class="h-full bg-amber-400 transition-all duration-100" style="width: 100%;"></div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+                        <div>
+                            <div class="flex justify-between text-[10px] font-bold">
+                                <span class="text-orange-400">🍖 飽食</span><span id="hud-hunger-text">100%</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                                <div id="hud-hunger-bar" class="h-full bg-gradient-to-r from-orange-600 to-amber-400 transition-all duration-150" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-[10px] font-bold">
+                                <span class="text-cyan-400">💧 飲水</span><span id="hud-thirst-text">100%</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                                <div id="hud-thirst-bar" class="h-full bg-gradient-to-r from-sky-600 to-cyan-300 transition-all duration-150" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-between pt-1 border-t border-slate-800 text-xs font-bold">
+                        <span class="text-yellow-400">💵 $<span id="hud-money">250</span></span>
+                        <span class="text-slate-300">💀 <span id="hud-kills">0</span> <span class="text-amber-400 text-[10px]">🎯<span id="hud-headshots">0</span></span></span>
+                    </div>
+                </div>
+            </div>
+            <div id="hud-buffs-bar" class="flex flex-wrap gap-1 max-w-[300px]"></div>
+        </div>
+
+        <!-- 頂部中央：Boss 獨立血條、安全結界徽章、Boss 封印提示、飢餓警告、快捷關鏡鈕與通知條 -->
+        <div class="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none w-max max-w-[92vw]">
+            <div id="boss-hud-bar" class="w-72 sm:w-96 bg-slate-950/90 border-2 border-purple-500/80 rounded-2xl px-3.5 py-2 shadow-2xl" style="display: none;">
+                <div class="flex items-center justify-between text-xs font-black text-purple-200 mb-1">
+                    <span>👑 深淵暴君 Boss（領域領主）</span>
+                    <span id="boss-hp-text" class="text-amber-300">1600 / 1600</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-purple-800/70">
+                    <div id="boss-hp-fill" class="h-full bg-gradient-to-r from-purple-600 via-fuchsia-500 to-rose-500 transition-all duration-150" style="width: 100%;"></div>
+                </div>
+            </div>
+
+            <div id="safezone-banner" class="px-3.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/70 text-emerald-300 text-xs font-bold shadow-lg flex items-center gap-1.5" style="display: none;">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                <span id="safezone-name">安全結界庇護中</span>
+            </div>
+
+            <div id="boss-seal-banner" class="px-3.5 py-1 rounded-full bg-purple-950/95 border border-purple-400/80 text-purple-200 text-xs font-bold shadow-lg flex items-center gap-1.5" style="display: none;">
+                <span id="boss-seal-dot" class="w-2 h-2 rounded-full bg-purple-400 animate-ping"></span>
+                <span id="boss-seal-text">🔒 領域空間封印中：擊敗深淵暴君後方可離開！</span>
+            </div>
+
+            <div id="survival-warning-banner" class="px-3.5 py-1 rounded-full bg-amber-950/90 border border-amber-400/75 text-amber-200 text-xs font-bold shadow-lg flex items-center gap-1.5" style="display: none;">
+                <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                <span id="survival-warning-text">⚠️ 飢餓／脫水警告！</span>
+            </div>
+
+            <button id="btn-hud-unscope" class="pointer-events-auto px-4 py-1.5 rounded-full bg-sky-600/95 hover:bg-sky-500 border border-white/80 text-white text-xs font-black shadow-xl" style="display: none;">
+                ✕ 點擊關閉狙擊鏡
+            </button>
+
+            <div id="toast-message" class="px-3.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-600/80 text-amber-200 text-xs font-bold shadow-lg transition-opacity duration-200" style="display: none;"></div>
+        </div>
+
+        <!-- 右上角：FPS 幀率、功能鈕（手電筒、地圖、背包、暫停）與武器彈藥面板 -->
+        <div class="absolute top-3 right-3 flex flex-col items-end gap-2 pointer-events-auto z-30">
+            <div class="flex items-center gap-1.5">
+                <span id="hud-fps" class="px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-700/70 text-[10px] font-mono font-bold text-emerald-400 pointer-events-none">60 FPS</span>
+                <button id="btn-hud-flashlight" title="手電筒 (F)" class="w-10 h-10 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-base shadow-lg">🔦</button>
+                <button id="btn-hud-map" title="世界地圖 (M)" class="w-10 h-10 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-base shadow-lg">🗺️</button>
+                <button id="btn-hud-backpack" title="戰術背包 (B)" class="w-10 h-10 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-base shadow-lg">🎒</button>
+                <button id="btn-hud-pause" title="暫停選單 (P / ESC)" class="w-10 h-10 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-base shadow-lg">⏸️</button>
+            </div>
+            <div class="bg-slate-950/80 backdrop-blur-md border border-slate-700/70 rounded-2xl px-3 py-2 shadow-xl flex items-center gap-2.5">
+                <button id="btn-prev-weapon" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-xs font-bold">◀</button>
+                <div class="text-right min-w-[95px]">
+                    <div id="hud-weapon-name" class="text-xs font-black text-emerald-400">M1911 手槍</div>
+                    <div id="hud-ammo-text" class="text-sm font-black text-white">12 / 48</div>
+                </div>
+                <button id="btn-next-weapon" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-xs font-bold">▶</button>
+            </div>
+        </div>
+
+        <!-- 螢幕正中央準心、命中打叉標記與爆頭提示 -->
+        <div id="crosshair-container" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center">
+            <div id="crosshair-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]"></div>
+            <div id="crosshair-ring" class="absolute w-7 h-7 rounded-full border border-white/45 transition-transform duration-75"></div>
+            <div id="hitmarker" class="absolute w-5 h-5 text-rose-500 font-black text-lg flex items-center justify-center opacity-0 transition-all duration-75">✕</div>
+            <div id="headshot-popup" class="absolute top-6 px-2.5 py-0.5 rounded-full bg-amber-400/95 text-slate-950 font-black text-[10px] tracking-wider shadow-lg opacity-0 transition-opacity duration-150 whitespace-nowrap">🎯 爆頭暴擊！</div>
+        </div>
+
+        <!-- 動態互動按鈕（商店 / 傳送祭壇 / 返程傳送門 / 月光湖飲水） -->
+        <div id="interact-prompt" class="absolute bottom-28 left-1/2 -translate-x-1/2 pointer-events-auto z-30" style="display: none;">
+            <button id="btn-open-shop" class="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-sm shadow-2xl border-2 border-emerald-200 flex items-center gap-2 animate-bounce">
+                <span id="interact-icon">🏪</span>
+                <span id="interact-shop-label">開啟黑市商店 [E]</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- ==================== 4. 主選單畫面 (z-50) ==================== -->
+    <div id="start-screen" class="fixed inset-0 z-50 bg-gradient-to-b from-slate-950/95 via-slate-900/92 to-emerald-950/95 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+        <div class="max-w-lg w-full bg-slate-900/90 border border-slate-700/80 rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-5">
+            <div class="inline-flex flex-wrap justify-center items-center gap-2 px-3.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
+                <span>🌲 640×640 開放世界</span><span>•</span><span>🌀 東北深淵傳送祭壇</span><span>•</span><span>👑 獨立暴君領域</span>
+            </div>
+            <div>
+                <h1 class="text-3xl sm:text-4xl font-black tracking-tight bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">暗夜餘生 3D</h1>
+                <p class="text-slate-400 text-xs sm:text-sm mt-1">開放世界無主線殭屍生存射擊</p>
+            </div>
+            <div class="bg-slate-950/70 rounded-2xl p-3.5 border border-slate-800 space-y-2.5">
+                <div class="text-xs font-bold text-slate-300">選擇操作模式（手機版進入遊戲自動切換全螢幕）</div>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <button id="btn-mode-mobile" class="py-2.5 px-3 rounded-xl border-2 border-emerald-500 bg-emerald-500/20 text-emerald-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition">
+                        <span class="text-lg">📱</span><span>手機雙區觸控</span><span class="text-[10px] text-slate-400">左半移動・右半轉視角</span>
+                    </button>
+                    <button id="btn-mode-pc" class="py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition">
+                        <span class="text-lg">💻</span><span>電腦鍵盤滑鼠</span><span class="text-[10px] text-slate-400">WASD 移動・滑鼠瞄準</span>
+                    </button>
+                </div>
+            </div>
+            <div class="space-y-2.5">
+                <button id="btn-start-new" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-base shadow-xl transition">🚀 開始新生存之旅</button>
+                <button id="btn-start-continue" class="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-sm transition" style="display: none;">💾 繼續上次自動存檔</button>
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed bg-slate-950/50 rounded-xl p-3 border border-slate-800/80 text-left space-y-1">
+                <div>• <strong class="text-sky-400">東北深淵傳送祭壇</strong>：踏入東北角祭壇可進入地圖外獨立「深淵暴君領域」（不生小怪，擊敗暴君解除封印方可返程）。</div>
+                <div>• <strong class="text-amber-300">戰鬥與生存</strong>：瞄準喪屍頭部觸發高倍爆頭；RPG 射擊地面或障礙物可火箭跳；注意維持飽食與飲水！</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 5. 暫停選單彈窗 (z-50) ==================== -->
+    <div id="pause-screen" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto" style="display: none;">
+        <div class="max-w-xl w-full bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h2 class="text-xl font-black text-white flex items-center gap-2">⏸️ 遊戲暫停</h2>
+                <span id="pause-mode-badge" class="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold">電腦鍵鼠模式</span>
+            </div>
+
+            <div class="bg-slate-950/80 rounded-2xl p-3.5 border border-slate-800 space-y-2.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-black text-sky-400">🎮 操作按鍵指南</span>
+                    <button id="btn-toggle-controls-guide" class="text-[11px] text-slate-400 hover:text-white underline">收合 / 展開</button>
+                </div>
+                <div id="guide-pc-content" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-300">
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>移動角色</span><span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>衝刺奔跑</span><span><kbd>Shift</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>跳躍 / 火箭跳</span><span><kbd>Space</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>開火 / 狙擊開鏡</span><span><kbd>左鍵</kbd> / <kbd>右鍵</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>更換彈匣</span><span><kbd>R</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>投擲手榴彈</span><span><kbd>G</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>切換武器</span><span><kbd>1</kbd>~<kbd>7</kbd> / <kbd>滾輪</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>商店 / 傳送門 / 湖水</span><span><kbd>E</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>戰術背包</span><span><kbd>B</kbd> / <kbd>I</kbd></span></div>
+                    <div class="flex items-center justify-between bg-slate-900/90 px-2.5 py-1.5 rounded-lg"><span>世界地圖 / 手電筒</span><span><kbd>M</kbd> / <kbd>F</kbd></span></div>
+                </div>
+                <div id="guide-mobile-content" class="text-xs text-slate-300 space-y-1.5" style="display: none;">
+                    <div class="bg-slate-900/90 px-3 py-2 rounded-lg">👈 <strong>左半螢幕</strong>：按住任意處拖曳移動（推到底自動衝刺）</div>
+                    <div class="bg-slate-900/90 px-3 py-2 rounded-lg">👉 <strong>右半螢幕</strong>：滑動旋轉 360° 視角（按住開火鈕微調滑動亦可瞄準）</div>
+                    <div class="bg-slate-900/90 px-3 py-2 rounded-lg">🎯 <strong>右下按鈕群</strong>：開火、跳躍、換彈、狙擊開關鏡、投擲手榴彈</div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 p-3.5 rounded-2xl border border-slate-800">
+                <div>
+                    <div class="flex justify-between text-xs font-bold mb-1">
+                        <span>🎯 視角靈敏度</span><span id="sens-value-label" class="text-emerald-400">1.0x</span>
+                    </div>
+                    <input id="input-sensitivity" type="range" min="0.4" max="2.5" step="0.1" value="1.0" class="w-full accent-emerald-400">
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <button id="btn-pause-switch-mode" class="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold">🔄 切換模式</button>
+                    <button id="btn-pause-quality" class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 text-xs font-bold">⚡ 畫質: 均衡流暢</button>
+                    <button id="btn-pause-fullscreen" class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold">⛶ 全螢幕</button>
+                    <button id="btn-pause-mute" class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold">🔊 音效開</button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2.5 pt-1">
+                <button id="btn-resume-game" class="col-span-3 sm:col-span-1 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm shadow-lg">▶️ 繼續遊戲</button>
+                <button id="btn-manual-save" class="py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs sm:text-sm">💾 立即存檔</button>
+                <button id="btn-quit-menu" class="py-3 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white font-bold text-xs sm:text-sm">🏠 返回主選單</button>
+                <a id="btn-quit-menu" 
+                   href="https://github.com/Elcan1989/Self-directed-learning-program" 
+                   class="inline-block text-center py-3 px-4 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white font-bold text-xs sm:text-sm">
+                    前往GitHub
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 6. 戰術背包彈窗 (z-50) ==================== -->
+    <div id="backpack-modal" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4" style="display: none;">
+        <div class="max-w-2xl w-full max-h-[88vh] bg-slate-900 border border-slate-700 rounded-3xl p-5 shadow-2xl flex flex-col">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+                <div>
+                    <h2 class="text-lg font-black text-white">🎒 戰術生存背包</h2>
+                    <p class="text-xs text-slate-400">可裝備/卸下武器、查看彈藥、使用補給或丟棄至地面</p>
+                </div>
+                <button id="btn-close-backpack" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-rose-600 text-white font-bold">✕</button>
+            </div>
+            <div class="overflow-y-auto space-y-4 pr-1 flex-1">
+                <div>
+                    <h3 class="text-xs font-black text-emerald-400 uppercase tracking-wider mb-2">🔫 已擁有武器（可卸下為空手）</h3>
+                    <div id="backpack-weapons-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </div>
+                <div>
+                    <h3 class="text-xs font-black text-amber-400 uppercase tracking-wider mb-2">📦 糧食飲水、醫療物資與戰利品</h3>
+                    <div id="backpack-items-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 7. 黑市商店彈窗 (z-50) ==================== -->
+    <div id="shop-modal" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4" style="display: none;">
+        <div class="max-w-3xl w-full max-h-[90vh] bg-slate-900 border border-emerald-600/50 rounded-3xl p-5 shadow-2xl flex flex-col">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+                <div>
+                    <h2 id="shop-modal-title" class="text-lg font-black text-emerald-300">🏪 黑市補給商店</h2>
+                    <p class="text-xs text-slate-400">目前持有現金：<span class="text-yellow-400 font-black">$<span id="shop-money-display">250</span></span></p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button id="btn-refresh-deals" class="px-3 py-1.5 rounded-xl bg-amber-600/80 hover:bg-amber-500 text-xs font-bold text-white">🎲 刷新特惠 ($30)</button>
+                    <button id="btn-close-shop" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-rose-600 text-white font-bold">✕</button>
+                </div>
+            </div>
+
+            <div class="overflow-y-auto space-y-4 pr-1 flex-1">
+                <!-- 限時隨機刷新特惠區 -->
+                <div class="bg-amber-950/30 border border-amber-500/40 rounded-2xl p-3">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-xs font-black text-amber-300">⚡ 限時隨機特惠商品（每 3 分鐘自動刷新）</h3>
+                        <span id="shop-deal-timer" class="text-[11px] text-amber-200/80 font-mono">03:00</span>
+                    </div>
+                    <div id="shop-deals-list" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+                </div>
+
+                <!-- 軍火購買區 -->
+                <div>
+                    <h3 class="text-xs font-black text-sky-400 mb-2">🔫 軍火武器商店</h3>
+                    <div id="shop-weapons-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </div>
+
+                <!-- 彈藥、醫療、糧食飲水補給區 -->
+                <div>
+                    <h3 class="text-xs font-black text-emerald-400 mb-2">🎒 彈藥、醫療與糧食飲水補給</h3>
+                    <div id="shop-supplies-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </div>
+
+                <!-- 戰利品與二手武器出售區 -->
+                <div>
+                    <h3 class="text-xs font-black text-rose-400 mb-2">💰 變賣戰利品與閒置武器</h3>
+                    <div id="shop-sell-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 8. 世界戰術大地圖彈窗 (z-50，全裝置免捲動自適應) ==================== -->
+    <div id="map-modal" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-hidden" style="display: none;">
+        <div id="map-card" class="bg-slate-900 border border-slate-700 rounded-3xl p-3 sm:p-4 shadow-2xl flex flex-col max-w-[96vw] max-h-[96dvh] overflow-hidden">
+            <div id="map-header" class="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-800 flex-shrink-0">
+                <div class="min-w-0">
+                    <h2 class="text-sm sm:text-base font-black text-emerald-300 truncate">🗺️ 640×640 戰術探索地圖</h2>
+                    <div id="map-coords-text" class="text-[10px] sm:text-xs text-slate-400 font-mono truncate">座標: (-14, -4) | 探索進度: 1%</div>
+                </div>
+                <button id="btn-close-map" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-rose-600 text-white font-bold flex-shrink-0">✕</button>
+            </div>
+            <!-- 依視窗比例自動切換為「左右並排（橫屏/電腦）」或「上下緊湊（直屏手機）」 -->
+            <div id="map-body" class="flex flex-col items-center justify-center gap-2.5 flex-1 min-h-0 overflow-hidden">
+                <div id="map-canvas-wrap" class="relative rounded-2xl overflow-hidden border-2 border-slate-700 bg-slate-950 flex-shrink-0">
+                    <canvas id="world-map-canvas" class="block"></canvas>
+                </div>
+                <div id="map-legend" class="bg-slate-950/75 border border-slate-800 rounded-2xl p-2.5 text-[10px] sm:text-xs text-slate-300 flex-shrink-0 space-y-1.5">
+                    <div class="font-black text-sky-300 border-b border-slate-800 pb-1">📍 戰術圖例</div>
+                    <div class="grid grid-cols-2 gap-x-3 gap-y-1 whitespace-nowrap">
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-white inline-block"></span>你的位置方向</div>
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span>安全結界商店</div>
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-fuchsia-400 inline-block"></span>深淵傳送祭壇</div>
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>周圍喪屍</div>
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-300 inline-block"></span>地面物資</div>
+                        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block"></span>荒野公路</div>
+                    </div>
+                    <div id="map-boss-status" class="text-[10px] text-purple-300 pt-1 border-t border-slate-800 leading-snug">👑 深淵暴君：盤踞於地圖外獨立領域（經由東北祭壇傳送）</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 9. 死亡結算畫面 (z-50) ==================== -->
+    <div id="gameover-screen" class="fixed inset-0 z-50 bg-rose-950/90 backdrop-blur-md flex items-center justify-center p-4" style="display: none;">
+        <div class="max-w-md w-full bg-slate-900 border-2 border-rose-500/70 rounded-3xl p-6 shadow-2xl text-center space-y-4">
+            <div class="text-5xl">💀</div>
+            <h2 class="text-2xl font-black text-rose-400">你在暗夜中倒下了</h2>
+            <p class="text-xs text-slate-400">你可以選擇在中央基地安全區結界內重生並保留裝備，或返回主選單。</p>
+            <div class="grid grid-cols-2 gap-2.5 bg-slate-950/75 p-3.5 rounded-2xl border border-slate-800 text-xs">
+                <div class="bg-slate-900 p-2 rounded-xl"><div class="text-slate-400">累計擊殺</div><div id="go-kills" class="text-lg font-black text-white">0</div></div>
+                <div class="bg-slate-900 p-2 rounded-xl"><div class="text-slate-400">精準爆頭</div><div id="go-headshots" class="text-lg font-black text-amber-400">0</div></div>
+                <div class="bg-slate-900 p-2 rounded-xl"><div class="text-slate-400">持有現金</div><div id="go-money" class="text-lg font-black text-yellow-400">$0</div></div>
+                <div class="bg-slate-900 p-2 rounded-xl"><div class="text-slate-400">探索進度</div><div id="go-explore" class="text-lg font-black text-emerald-400">0%</div></div>
+            </div>
+            <div class="space-y-2">
+                <button id="btn-respawn" class="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm shadow-lg">🏥 於中央安全區重生（保留武器與現金）</button>
+                <button id="btn-go-menu" class="w-full py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs">🏠 返回主選單</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================================
+         JavaScript 遊戲核心引擎
+         ========================================================================= -->
+    <script>
+    'use strict';
+
+    /* =========================================================================
+       [區塊 1] GAME_CONFIG 參數設定總表
+       ★ 想要修改遊戲難度、速度、血量、爆頭倍率、生怪數量、地圖尺寸或畫質，
+         直接修改這個物件中的數字即可，不需到處翻找程式碼！
+       ========================================================================= */
+    const GAME_CONFIG = {
+        // --- 1. 世界地圖與傳送領域參數 ---
+        WORLD_SIZE: 640,               // 主世界寬度與長度（公尺），預設 640×640
+        WORLD_HALF: 320,               // 主世界探索半徑（必須為 WORLD_SIZE / 2）
+        FOG_GRID: 64,                  // 大地圖戰爭迷霧解析度（64×64 格，每格 10m）
+        MINIMAP_RANGE: 115,            // 左上角雷達小地圖掃描半徑（公尺）
+        PORTAL_POS: { x: 185, z: -185, radius: 11.5 }, // 東北角深淵傳送祭壇座標與互動半徑
+        BOSS_ARENA: { x: 520, z: -520, radius: 34 },   // 地圖外獨立 Boss 競技場中心與結界半徑
+
+        // --- 2. 玩家基本能力與移動物理參數 ---
+        PLAYER: {
+            SPAWN_X: -14,              // 玩家初始與重生 X 座標（位於中央基地安全區內）
+            SPAWN_Z: -4,               // 玩家初始與重生 Z 座標
+            EYE_HEIGHT: 1.72,          // 第一人稱鏡頭高度（公尺）
+            RADIUS: 0.62,              // 玩家身體碰撞半徑
+            MAX_HP: 100,               // 最大生命值
+            MAX_ARMOR: 100,            // 最大護甲值
+            START_ARMOR: 50,           // 新遊戲初始護甲值
+            START_MONEY: 250,          // 新遊戲初始現金
+            WALK_SPEED: 7.4,           // 一般行走速度（公尺/秒）
+            SPRINT_SPEED: 13.0,        // 衝刺奔跑速度（公尺/秒）
+            JUMP_FORCE: 9.2,           // 跳躍初速度
+            GRAVITY: 23.5,             // 重力加速度（越大掉落越快）
+            ROAD_SPEED_MULT: 1.18,     // 走在柏油公路上的速度加成倍率 (+18%)
+            WATER_SPEED_MULT: 0.70,    // 涉水時的移動速度倍率 (-30%)
+            DESERT_SPEED_MULT: 0.90    // 沙漠與高山坡地的移動速度倍率 (-10%)
+        },
+
+        // --- 3. 飢餓、飲水與體力生存消耗參數 ---
+        SURVIVAL: {
+            HUNGER_DECAY_PER_SEC: 0.22,    // 每秒基礎飽食度下降量
+            THIRST_DECAY_PER_SEC: 0.30,    // 每秒基礎飲水度下降量
+            SPRINT_DECAY_MULT: 1.85,       // 衝刺時飽食與飲水消耗倍率
+            DESERT_THIRST_MULT: 1.65,      // 處於西漠時飲水額外消耗倍率
+            STAMINA_DRAIN_PER_SEC: 22,     // 衝刺時每秒消耗體力
+            STAMINA_REGEN_PER_SEC: 17,     // 非衝刺時每秒恢復體力
+            WELL_FED_THRESHOLD: 80,        // 飽食與飲水皆高於此值時觸發自然回血
+            WELL_FED_HEAL_PER_SEC: 1.5,    // 吃飽喝足時每秒自動回血量
+            STARVE_DMG_PER_SEC: 2.5,       // 飢餓或脫水歸零時（野外）每秒扣血量
+            POISON_DMG_PER_SEC: 4.0        // 中毒 Debuff 時每秒扣血量
+        },
+
+        // --- 4. 戰鬥、爆頭、手榴彈與 RPG 火箭跳參數 ---
+        COMBAT: {
+            HEADSHOT_MULT_DEFAULT: 2.5,    // 一般槍械爆頭傷害倍率
+            HEADSHOT_MULT_SNIPER: 3.0,     // AWP 狙擊槍爆頭傷害倍率
+            HEADSHOT_BONUS_CASH: 15,       // 一般喪屍爆頭擊殺額外現金獎勵
+            BOSS_HEADSHOT_BONUS_CASH: 100, // 深淵暴君爆頭擊殺額外現金獎勵
+            GRENADE_DAMAGE: 185,           // 手榴彈中心爆炸傷害
+            GRENADE_RADIUS: 9.5,           // 手榴彈爆炸半徑
+            RPG_DAMAGE: 240,               // RPG 火箭彈爆炸傷害
+            RPG_RADIUS: 10.5,              // RPG 爆炸半徑
+            ROCKET_JUMP_UP_FORCE: 18.5,    // RPG 火箭跳向上推力（調高可飛更高）
+            ROCKET_JUMP_PUSH_FORCE: 14.0,  // RPG 火箭跳水平推力
+            ROCKET_JUMP_SELF_DMG: 14       // RPG 火箭跳自傷（調 0 可無傷火箭跳）
+        },
+
+        // --- 5. 喪屍生怪與 Boss 數值參數 ---
+        ENEMIES: {
+            MAX_ZOMBIES: 50,               // 地圖同時存在的最大普通喪屍數量（調低可提升效能）
+            INITIAL_ZOMBIES: 24,           // ★ 新增：開局立刻生成的喪屍數量
+            MIN_ZOMBIES: 20,               // ★ 新增：場上低於此數量時自動加快補怪
+            SPAWN_MIN_DIST: 30,            // 喪屍距離玩家的最小生成距離（公尺）
+            SPAWN_MAX_DIST: 130,           // 喪屍距離玩家的最大生成距離（公尺））
+            DESPAWN_DIST: 165,             // 超過此距離自動回收喪屍以節省效能
+            SPAWN_INTERVAL_BASE: 1.5,      // 基礎生怪間隔（秒，城市更短、草原更長）
+            BOSS_MAX_HP: 1600,             // 深淵暴君 Boss 最大生命值
+            BOSS_SPEED: 4.7,               // Boss 移動速度
+            BOSS_MELEE_DMG: 34,            // Boss 近戰重擊傷害
+            BOSS_SHOCKWAVE_DMG: 15,        // Boss 地面暗影震盪波傷害（跳起可躲避）
+            BOSS_ORB_DMG: 24,              // Boss 追蹤暗影能量球傷害
+            BOSS_RESPAWN_TIME: 120         // Boss 擊敗後重生冷卻（秒）
+        },
+
+        // --- 6. 戰利品與效能畫質設定 ---
+        LOOT: {
+            MAGNET_DIST: 4.5,              // 地面掉落物自動磁吸飛向玩家的距離（公尺）
+            MAX_WILD_LOOT: 26,             // 野外隨機刷新物資上限
+            DEAL_REFRESH_SEC: 180          // 商店限時特惠自動刷新間隔（秒）
+        },
+        QUALITY_PRESETS: {
+            low:    { label: '極速效能', pixelRatio: 0.85, fogFar: 135, rainCount: 160, hudInterval: 0.11 },
+            medium: { label: '均衡流暢', pixelRatio: 1.25, fogFar: 175, rainCount: 340, hudInterval: 0.08 },
+            high:   { label: '高清細節', pixelRatio: 1.75, fogFar: 225, rainCount: 560, hudInterval: 0.05 }
+        }
+    };
+
+    /* =========================================================================
+       [區塊 2] 武器資料庫、物資清單、四大安全區商店與探索地標定義
+       ★ 修改武器傷害、射速、彈匣容量、價格或售價都在 WEAPONS 陣列裡調整
+       ========================================================================= */
+    const WEAPONS = [
+        { id: 'fists',   key: '0', name: '空手格鬥',     type: 'melee',  damage: 16,  fireRate: 0.42, range: 2.8,  magSize: 0,  reserveMax: 0,   reloadTime: 0,   price: 0,    color: 0xd6a584, spread: 0 },
+        { id: 'knife',   key: '1', name: '戰術軍刀',     type: 'melee',  damage: 38,  fireRate: 0.36, range: 3.4,  magSize: 0,  reserveMax: 0,   reloadTime: 0,   price: 0,    color: 0x94a3b8, spread: 0 },
+        { id: 'pistol',  key: '2', name: 'M1911 手槍',   type: 'gun',    damage: 28,  fireRate: 0.24, range: 85,   magSize: 12, reserveMax: 96,  reloadTime: 1.2, price: 0,    color: 0x475569, spread: 0.012 },
+        { id: 'smg',     key: '3', name: 'MP5 衝鋒槍',   type: 'gun',    damage: 22,  fireRate: 0.10, range: 78,   magSize: 30, reserveMax: 180, reloadTime: 1.6, price: 220,  color: 0x334155, spread: 0.025 },
+        { id: 'rifle',   key: '4', name: 'M4A1 突擊步槍', type: 'gun',    damage: 36,  fireRate: 0.12, range: 125,  magSize: 30, reserveMax: 180, reloadTime: 1.8, price: 420,  color: 0x1e293b, spread: 0.014 },
+        { id: 'shotgun', key: '5', name: 'M870 散彈槍',  type: 'shotgun',damage: 20,  fireRate: 0.72, range: 38,   magSize: 6,  reserveMax: 48,  reloadTime: 2.1, price: 360,  color: 0x78350f, spread: 0.068, pellets: 7 },
+        { id: 'sniper',  key: '6', name: 'AWP 狙擊步槍', type: 'sniper', damage: 115, fireRate: 1.05, range: 220,  magSize: 5,  reserveMax: 35,  reloadTime: 2.4, price: 620,  color: 0x14532d, spread: 0.002 },
+        { id: 'rpg',     key: '7', name: 'RPG-7 火箭筒', type: 'rpg',    damage: 240, fireRate: 1.45, range: 160,  magSize: 1,  reserveMax: 12,  reloadTime: 2.2, price: 850,  color: 0x3f6212, spread: 0.005 }
+    ];
+
+    // 背包物品與補給品定義（可調整補血量、飽食度、飲水度、售價）
+    const ITEM_DEFS = {
+        medkit:       { name: '戰術急救包',   icon: '🩹', desc: '恢復 65 生命並解除中毒',       price: 65,  sellPrice: 25, usable: true },
+        bandage:      { name: '無菌繃帶',     icon: '🩺', desc: '恢復 25 生命並止血解毒',       price: 25,  sellPrice: 10, usable: true },
+        armor_vest:   { name: '防彈護甲板',   icon: '🛡️', desc: '補充 50 護甲值',               price: 80,  sellPrice: 30, usable: true },
+        ration:       { name: '軍用野戰口糧', icon: '🥫', desc: '飽食 +45、體力 +20',           price: 35,  sellPrice: 12, usable: true },
+        beef_can:     { name: '紅燒牛肉罐頭', icon: '🍖', desc: '飽食 +70、生命 +15',           price: 55,  sellPrice: 20, usable: true },
+        water:        { name: '純淨礦泉水',   icon: '💧', desc: '飲水 +50、體力 +15',           price: 28,  sellPrice: 10, usable: true },
+        energy_drink: { name: '電解質能量飲', icon: '🥤', desc: '飲水 +35、獲得 20 秒加速 Buff', price: 48,  sellPrice: 18, usable: true },
+        grenade:      { name: '高爆手榴彈',   icon: '💣', desc: '按 G 或手榴彈鈕投擲',          price: 45,  sellPrice: 15, usable: false },
+        ammo_pack:    { name: '通用彈藥箱',   icon: '🔫', desc: '立即補充目前手持武器 2 個彈匣', price: 40,  sellPrice: 0,  usable: true },
+        tissue:       { name: '變異組織樣本', icon: '🧬', desc: '喪屍掉落，可在黑市商店高價變賣', price: 0,   sellPrice: 35, usable: false },
+        abyss_core:   { name: '深淵核心結晶', icon: '🔮', desc: '擊敗深淵暴君掉落，極高價值',   price: 0,   sellPrice: 320, usable: false }
+    };
+
+    // 四大安全區商店結界（進入 radius 內喪屍會立即失去仇恨並巡邏於結界外）
+    const SAFEZONES = [
+        { id: 'central', name: '中央基地總店',   x: -14,  z: -12, radius: 20, shopX: -14,  shopZ: -17 },
+        { id: 'north',   name: '北城黑市據點',   x: 0,    z: -175,radius: 18, shopX: 0,    shopZ: -180 },
+        { id: 'west',    name: '西漠哨站商店',   x: -175, z: 12,  radius: 18, shopX: -180, shopZ: 12 },
+        { id: 'se_lake', name: '東南湖畔貿易站', x: 135,  z: 145, radius: 18, shopX: 135,  shopZ: 140 }
+    ];
+
+    // 4 種普通喪屍數值設定（可調整血量、速度、傷害、體型縮放與賞金）
+    const ZOMBIE_TYPES = {
+        walker:  { name: '腐爛行屍',   hp: 75,  speed: 3.2, dmg: 12, scale: 1.0,  color: 0x4d7c0f, cash: 22, weight: 46 },
+        runner:  { name: '狂暴疾行者', hp: 55,  speed: 5.7, dmg: 10, scale: 0.92, color: 0x991b1b, cash: 30, weight: 24 },
+        brute:   { name: '重裝巨漢',   hp: 195, speed: 2.3, dmg: 24, scale: 1.38, color: 0x334155, cash: 55, weight: 16 },
+        spitter: { name: '劇毒噴吐者', hp: 65,  speed: 3.4, dmg: 14, scale: 0.96, color: 0x10b981, cash: 38, weight: 14, ranged: true }
+    };
+
+    // 11 大探索地標（首次踏入時給予探索現金獎勵與提示）
+    const LANDMARKS = [
+        { id: 'base',     name: '中央基地安全區', x: -14,  z: -12,  r: 25, reward: 30 },
+        { id: 'city',     name: '北城廢墟街區',   x: 0,    z: -150, r: 65, reward: 60 },
+        { id: 'n_shop',   name: '北城黑市據點',   x: 0,    z: -175, r: 22, reward: 40 },
+        { id: 'forest',   name: '東方迷霧密林',   x: 165,  z: 10,   r: 65, reward: 60 },
+        { id: 'desert',   name: '西漠赤沙峽谷',   x: -165, z: 10,   r: 65, reward: 60 },
+        { id: 'w_shop',   name: '西漠哨站商店',   x: -175, z: 12,   r: 22, reward: 40 },
+        { id: 'lake',     name: '南方月光湖泊',   x: 0,    z: 165,  r: 72, reward: 60 },
+        { id: 'se_shop',  name: '東南湖畔貿易站', x: 135,  z: 145,  r: 22, reward: 40 },
+        { id: 'mountain', name: '西北巨峰山脈',   x: -170, z: -170, r: 70, reward: 75 },
+        { id: 'portal',   name: '東北深淵傳送祭壇',x: 185, z: -185, r: 28, reward: 80 },
+        { id: 'bosszone', name: '深淵暴君領域',   x: 520,  z: -520, r: 38, reward: 120 }
+    ];
+
+    /* =========================================================================
+       [區塊 3] 遊戲運行狀態變數、DOM 快取與 localStorage 存檔系統
+       ========================================================================= */
+    const SAVE_KEY = 'nightfall_survival_3d_save_v5';
+    let isGameRunning = false;
+    let isPaused = true;
+    let activeModal = null;
+    let controlMode = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ? 'mobile' : 'pc';
+    let qualityLevel = controlMode === 'mobile' ? 'low' : 'medium';
+    let isMuted = false;
+    let lookSensitivity = 1.0;
+    let lastPointerLockExitTime = 0;
+
+    // 玩家核心狀態物件
+    const player = {
+        x: GAME_CONFIG.PLAYER.SPAWN_X,
+        y: 2,
+        z: GAME_CONFIG.PLAYER.SPAWN_Z,
+        vx: 0, vy: 0, vz: 0,
+        yaw: Math.PI, // 出生面向北方基地商店
+        pitch: 0,
+        onGround: false,
+        hp: GAME_CONFIG.PLAYER.MAX_HP,
+        armor: GAME_CONFIG.PLAYER.START_ARMOR,
+        stamina: 100,
+        hunger: 100,
+        thirst: 100,
+        money: GAME_CONFIG.PLAYER.START_MONEY,
+        kills: 0,
+        headshots: 0,
+        ownedWeapons: ['knife', 'pistol'],
+        currentWeaponId: 'pistol',
+        magAmmo: {},
+        reserveAmmo: {},
+        inventory: { medkit: 1, bandage: 2, ration: 2, water: 2, grenade: 2, tissue: 0, abyss_core: 0 },
+        isReloading: false,
+        reloadEndTime: 0,
+        lastFireTime: 0,
+        isScoped: false,
+        flashlightOn: true,
+        inBossRealm: false,
+        poisonTimer: 0,
+        speedBuffTimer: 0,
+        discovered: {}
+    };
+
+    // 初始化所有武器彈藥
+    function initWeaponAmmo() {
+        WEAPONS.forEach(w => {
+            player.magAmmo[w.id] = w.magSize;
+            player.reserveAmmo[w.id] = w.id === 'pistol' ? 48 : w.magSize * 2;
+        });
+    }
+
+    // 戰爭迷霧陣列（64×64 = 4096 格，1 表示已探索）
+    let fogGrid = new Uint8Array(GAME_CONFIG.FOG_GRID * GAME_CONFIG.FOG_GRID);
+
+    // 商店限時特惠狀態
+    let shopDeals = [];
+    let shopDealTimer = GAME_CONFIG.LOOT.DEAL_REFRESH_SEC;
+
+    // Boss 狀態物件（深淵暴君固定存在於地圖外獨立領域）
+    const bossState = {
+        alive: true,
+        hp: GAME_CONFIG.ENEMIES.BOSS_MAX_HP,
+        maxHp: GAME_CONFIG.ENEMIES.BOSS_MAX_HP,
+        respawnTimer: 0,
+        mesh: null,
+        headWorldPos: new THREE.Vector3(),
+        x: GAME_CONFIG.BOSS_ARENA.x,
+        z: GAME_CONFIG.BOSS_ARENA.z - 12,
+        lastAttack: 0,
+        lastSkill: 0,
+        walkPhase: 0
+    };
+
+    // 輸入控制狀態（鍵鼠 + 手機雙區觸控）
+    const input = {
+        keys: {},
+        moveX: 0, moveY: 0,
+        sprintToggle: false,
+        firing: false,
+        moveTouchId: null,
+        lookTouchId: null,
+        fireTouchId: null,
+        joyOriginX: 0, joyOriginY: 0,
+        lastLookX: 0, lastLookY: 0
+    };
+
+    // 快取常用 DOM 元素，避免在遊戲迴圈中反覆呼叫 getElementById 影響效能
+    const dom = {
+        canvas: document.getElementById('game-canvas'),
+        hudLayer: document.getElementById('hud-layer'),
+        mobileControls: document.getElementById('mobile-touch-controls'),
+        sniperScope: document.getElementById('sniper-scope'),
+        damageVig: document.getElementById('damage-vignette'),
+        poisonVig: document.getElementById('poison-vignette'),
+        hpBar: document.getElementById('hud-hp-bar'),
+        hpText: document.getElementById('hud-hp-text'),
+        armorBar: document.getElementById('hud-armor-bar'),
+        armorText: document.getElementById('hud-armor-text'),
+        staminaBar: document.getElementById('hud-stamina-bar'),
+        staminaText: document.getElementById('hud-stamina-text'),
+        hungerBar: document.getElementById('hud-hunger-bar'),
+        hungerText: document.getElementById('hud-hunger-text'),
+        thirstBar: document.getElementById('hud-thirst-bar'),
+        thirstText: document.getElementById('hud-thirst-text'),
+        money: document.getElementById('hud-money'),
+        kills: document.getElementById('hud-kills'),
+        headshots: document.getElementById('hud-headshots'),
+        weaponName: document.getElementById('hud-weapon-name'),
+        ammoText: document.getElementById('hud-ammo-text'),
+        biomeBadge: document.getElementById('hud-biome-badge'),
+        buffsBar: document.getElementById('hud-buffs-bar'),
+        fps: document.getElementById('hud-fps'),
+        bossHud: document.getElementById('boss-hud-bar'),
+        bossHpText: document.getElementById('boss-hp-text'),
+        bossHpFill: document.getElementById('boss-hp-fill'),
+        safeBanner: document.getElementById('safezone-banner'),
+        safeName: document.getElementById('safezone-name'),
+        sealBanner: document.getElementById('boss-seal-banner'),
+        sealDot: document.getElementById('boss-seal-dot'),
+        sealText: document.getElementById('boss-seal-text'),
+        warnBanner: document.getElementById('survival-warning-banner'),
+        warnText: document.getElementById('survival-warning-text'),
+        btnUnscope: document.getElementById('btn-hud-unscope'),
+        toast: document.getElementById('toast-message'),
+        hitmarker: document.getElementById('hitmarker'),
+        headshotPop: document.getElementById('headshot-popup'),
+        crosshairDot: document.getElementById('crosshair-dot'),
+        crosshairRing: document.getElementById('crosshair-ring'),
+        interactPrompt: document.getElementById('interact-prompt'),
+        interactIcon: document.getElementById('interact-icon'),
+        interactLabel: document.getElementById('interact-shop-label'),
+        mobileGrenadeCount: document.getElementById('mobile-grenade-count'),
+        mobileAimIcon: document.getElementById('mobile-aim-icon'),
+        mobileAimLabel: document.getElementById('mobile-aim-label'),
+        btnMobileAim: document.getElementById('btn-mobile-aim'),
+        minimapContainer: document.getElementById('minimap-container'),
+        minimapCanvas: document.getElementById('minimap-canvas'),
+        statsPanel: document.getElementById('hud-stats-panel'),
+        worldMapCanvas: document.getElementById('world-map-canvas')
+    };
+
+    // 顯示頂部短暫提示訊息
+    let toastTimeout = null;
+    function showToast(msg, duration = 2600) {
+        dom.toast.textContent = msg;
+        dom.toast.style.display = 'block';
+        dom.toast.style.opacity = '1';
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+            dom.toast.style.opacity = '0';
+            setTimeout(() => { dom.toast.style.display = 'none'; }, 220);
+        }, duration);
+    }
+
+    // 存檔至瀏覽器 localStorage（完整記錄血量、體力、飢餓飲水、武器、迷霧與 Boss 狀態）
+    function saveGameProgress(silent = true) {
+        try {
+            const payload = {
+                x: player.x, y: player.y, z: player.z,
+                yaw: player.yaw, pitch: player.pitch,
+                hp: player.hp, armor: player.armor, stamina: player.stamina,
+                hunger: player.hunger, thirst: player.thirst,
+                money: player.money, kills: player.kills, headshots: player.headshots,
+                ownedWeapons: player.ownedWeapons,
+                currentWeaponId: player.currentWeaponId,
+                magAmmo: player.magAmmo, reserveAmmo: player.reserveAmmo,
+                inventory: player.inventory,
+                inBossRealm: player.inBossRealm,
+                discovered: player.discovered,
+                fog: Array.from(fogGrid),
+                boss: { alive: bossState.alive, hp: bossState.hp, respawnTimer: bossState.respawnTimer }
+            };
+            localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+            if (!silent) showToast('💾 遊戲進度已安全儲存！');
+        } catch (err) {
+            console.warn('存檔失敗:', err);
+        }
+    }
+
+    // 讀取 localStorage 存檔
+    function loadGameProgress() {
+        try {
+            const raw = localStorage.getItem(SAVE_KEY);
+            if (!raw) return false;
+            const d = JSON.parse(raw);
+            player.x = d.x ?? GAME_CONFIG.PLAYER.SPAWN_X;
+            player.y = d.y ?? 2;
+            player.z = d.z ?? GAME_CONFIG.PLAYER.SPAWN_Z;
+            player.yaw = d.yaw ?? Math.PI;
+            player.pitch = d.pitch ?? 0;
+            player.hp = d.hp ?? 100;
+            player.armor = d.armor ?? 50;
+            player.stamina = d.stamina ?? 100;
+            player.hunger = d.hunger ?? 100;
+            player.thirst = d.thirst ?? 100;
+            player.money = d.money ?? 250;
+            player.kills = d.kills ?? 0;
+            player.headshots = d.headshots ?? 0;
+            player.ownedWeapons = Array.isArray(d.ownedWeapons) && d.ownedWeapons.length ? d.ownedWeapons : ['knife', 'pistol'];
+            player.currentWeaponId = d.currentWeaponId || 'pistol';
+            initWeaponAmmo();
+            if (d.magAmmo) Object.assign(player.magAmmo, d.magAmmo);
+            if (d.reserveAmmo) Object.assign(player.reserveAmmo, d.reserveAmmo);
+            if (d.inventory) Object.assign(player.inventory, d.inventory);
+            player.inBossRealm = !!d.inBossRealm;
+            player.discovered = d.discovered || {};
+            if (Array.isArray(d.fog) && d.fog.length === fogGrid.length) {
+                fogGrid = new Uint8Array(d.fog);
+            }
+            if (d.boss) {
+                bossState.alive = d.boss.alive !== false;
+                bossState.hp = d.boss.hp ?? bossState.maxHp;
+                bossState.respawnTimer = d.boss.respawnTimer ?? 0;
+            }
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    /* =========================================================================
+       [區塊 4] Web Audio 程序化音效引擎（免外部音檔，純程式碼合成所有音效）
+       ========================================================================= */
+    let audioCtx = null;
+    let rainGainNode = null;
+
+    function ensureAudio() {
+        if (!audioCtx) {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return null;
+            audioCtx = new AudioContextClass();
+            startRainAmbience();
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        return audioCtx;
+    }
+
+    // 合成持續永夜細雨白噪音環境聲
+    function startRainAmbience() {
+        if (!audioCtx || rainGainNode) return;
+        const bufSize = audioCtx.sampleRate * 2;
+        const buffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * 0.25;
+        const src = audioCtx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 950;
+        rainGainNode = audioCtx.createGain();
+        rainGainNode.gain.value = isMuted ? 0 : 0.045;
+        src.connect(filter);
+        filter.connect(rainGainNode);
+        rainGainNode.connect(audioCtx.destination);
+        src.start();
+    }
+
+    // 簡易波形合成工具
+    function playTone(freq, endFreq, duration, type = 'sine', volume = 0.14) {
+        if (isMuted) return;
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+        gain.gain.setValueAtTime(volume, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration);
+    }
+
+    // 噪音爆發（槍聲與爆炸聲）
+    function playNoiseBurst(duration, freq = 600, volume = 0.18) {
+        if (isMuted) return;
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const bufSize = Math.floor(ctx.sampleRate * duration);
+        const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+        const out = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) out[i] = Math.random() * 2 - 1;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = freq;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(volume, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        src.start();
+    }
+
+    function playWeaponSound(w) {
+        if (w.type === 'melee') playTone(320, 110, 0.11, 'triangle', 0.12);
+        else if (w.id === 'sniper') { playNoiseBurst(0.24, 1400, 0.28); playTone(160, 45, 0.22, 'sawtooth', 0.18); }
+        else if (w.id === 'shotgun') { playNoiseBurst(0.22, 900, 0.28); playTone(120, 40, 0.18, 'square', 0.14); }
+        else if (w.id === 'rpg') { playNoiseBurst(0.32, 500, 0.25); playTone(190, 70, 0.30, 'sawtooth', 0.16); }
+        else { playNoiseBurst(0.09, 1800, 0.18); playTone(240, 90, 0.08, 'square', 0.09); }
+    }
+    function playHeadshotSound() { playTone(1280, 1760, 0.07, 'triangle', 0.16); setTimeout(() => playTone(1860, 2240, 0.09, 'sine', 0.15), 45); }
+    function playExplosionSound() { playNoiseBurst(0.55, 320, 0.34); playTone(95, 25, 0.45, 'sawtooth', 0.22); }
+    function playPickupSound() { playTone(620, 980, 0.11, 'sine', 0.12); }
+    function playZombieGrowl() { playTone(125, 68, 0.28, 'sawtooth', 0.08); }
+    function playBossRoar() { playTone(92, 34, 0.65, 'sawtooth', 0.22); playNoiseBurst(0.4, 280, 0.18); }
+    function playDeathSound() { playTone(260, 52, 0.75, 'sawtooth', 0.22); }
+
+    /* =========================================================================
+       [區塊 5] 地形高度計算、生態區判別與空間雜湊碰撞網格（Spatial Grid）
+       ========================================================================= */
+    // 計算世界任意 (x, z) 座標的地面高度（保留平緩起伏，公路與安全區刻意壓平方便作戰）
+    function getTerrainHeight(x, z) {
+        // 若在獨立 Boss 領域內，統一為平坦的石磚競技場地板 (y = 0)
+        if (Math.hypot(x - GAME_CONFIG.BOSS_ARENA.x, z - GAME_CONFIG.BOSS_ARENA.z) < 60) {
+            return 0;
+        }
+        // 公路區域（X 或 Z 靠近 0 且在主世界範圍內）微平化
+        const onRoad = (Math.abs(x) < 7.5 && z > -245 && z < 115) || (Math.abs(z) < 7.5 && Math.abs(x) < 245);
+        // 南方月光湖泊水窪凹陷
+        const distLake = Math.hypot(x, z - 165);
+        if (distLake < 68) {
+            // 兩座湖心島隆起
+            const isl1 = Math.hypot(x + 22, z - 168);
+            const isl2 = Math.hypot(x - 24, z - 176);
+            if (isl1 < 13) return (13 - isl1) * 0.16;
+            if (isl2 < 11) return (11 - isl2) * 0.15;
+            return -0.75 * Math.cos((distLake / 68) * Math.PI * 0.5);
+        }
+        // 西北巨峰山脈隆起
+        let h = Math.sin(x * 0.018) * Math.cos(z * 0.018) * 1.05 + Math.sin((x + z) * 0.009) * 0.45;
+        if (x < -90 && z < -90) {
+            const mDist = Math.hypot(x + 190, z + 190);
+            if (mDist < 120) h += Math.pow(1 - mDist / 120, 1.8) * 18.0;
+        }
+        // 四大安全區與東北祭壇地面平滑化
+        for (let i = 0; i < SAFEZONES.length; i++) {
+            const d = Math.hypot(x - SAFEZONES[i].x, z - SAFEZONES[i].z);
+            if (d < SAFEZONES[i].radius + 8) h *= Math.max(0, (d - SAFEZONES[i].radius) / 8);
+        }
+        const pDist = Math.hypot(x - GAME_CONFIG.PORTAL_POS.x, z - GAME_CONFIG.PORTAL_POS.z);
+        if (pDist < 24) h *= Math.max(0, (pDist - 14) / 10);
+        if (onRoad) h *= 0.25;
+        return h;
+    }
+
+    // 判斷指定座標位於哪個生態區與是否踩在柏油公路上
+    function getBiomeInfo(x, z) {
+        if (Math.hypot(x - GAME_CONFIG.BOSS_ARENA.x, z - GAME_CONFIG.BOSS_ARENA.z) < 60) {
+            return { id: 'boss', label: '👑 深淵暴君領域', speedMult: 1.0 };
+        }
+        const onRoad = (Math.abs(x) < 6.5 && z > -245 && z < 115) || (Math.abs(z) < 6.5 && Math.abs(x) < 245);
+        if (onRoad) return { id: 'road', label: '🛣️ 荒野柏油公路', speedMult: GAME_CONFIG.PLAYER.ROAD_SPEED_MULT };
+
+        const distLake = Math.hypot(x, z - 165);
+        if (distLake < 66 && getTerrainHeight(x, z) < -0.05) {
+            return { id: 'lake', label: '🌊 南方月光湖泊', speedMult: GAME_CONFIG.PLAYER.WATER_SPEED_MULT };
+        }
+        if (x < -90 && z < -90) return { id: 'mountain', label: '⛰️ 西北巨峰山脈', speedMult: GAME_CONFIG.PLAYER.DESERT_SPEED_MULT };
+        if (z < -85 && Math.abs(x) < 105) return { id: 'city', label: '🏚️ 北城廢墟街區', speedMult: 1.0 };
+        if (x > 90 && z < -90) return { id: 'portal', label: '🌀 東北深淵祭壇', speedMult: 1.0 };
+        if (x > 85) return { id: 'forest', label: '🌲 東方迷霧密林', speedMult: 0.96 };
+        if (x < -85) return { id: 'desert', label: '🏜️ 西漠赤沙峽谷', speedMult: GAME_CONFIG.PLAYER.DESERT_SPEED_MULT };
+        return { id: 'plains', label: '🌿 中央草原', speedMult: 1.0 };
+    }
+
+    // 檢查某座標是否在四大安全區結界內
+    function getSafezoneAt(x, z, extraMargin = 0) {
+        for (let i = 0; i < SAFEZONES.length; i++) {
+            const sz = SAFEZONES[i];
+            if (Math.hypot(x - sz.x, z - sz.z) <= sz.radius + extraMargin) return sz;
+        }
+        return null;
+    }
+
+    // 空間雜湊碰撞網格（將障礙物分區存入 24m×24m 格子，大幅減少每次碰撞的遍歷次數）
+    const GRID_CELL = 24;
+    const spatialGrid = new Map();
+    const allColliders = [];
+
+    function registerCollider(x, z, halfW, halfD, height, tag = 'solid') {
+        const box = { minX: x - halfW, maxX: x + halfW, minZ: z - halfD, maxZ: z + halfD, height, x, z, tag };
+        allColliders.push(box);
+        const gx0 = Math.floor(box.minX / GRID_CELL), gx1 = Math.floor(box.maxX / GRID_CELL);
+        const gz0 = Math.floor(box.minZ / GRID_CELL), gz1 = Math.floor(box.maxZ / GRID_CELL);
+        for (let gx = gx0; gx <= gx1; gx++) {
+            for (let gz = gz0; gz <= gz1; gz++) {
+                const key = gx + ',' + gz;
+                if (!spatialGrid.has(key)) spatialGrid.set(key, []);
+                spatialGrid.get(key).push(box);
+            }
+        }
+    }
+
+    // 解決圓形實體（玩家或喪屍）與周圍方形障礙物的碰撞並實現「流暢沿牆滑動」
+    function resolveHorizontalCollisions(pos, radius, entityY) {
+        const gx = Math.floor(pos.x / GRID_CELL), gz = Math.floor(pos.z / GRID_CELL);
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+                const list = spatialGrid.get((gx + dx) + ',' + (gz + dz));
+                if (!list) continue;
+                for (let i = 0; i < list.length; i++) {
+                    const b = list[i];
+                    if (entityY > b.height + 0.4) continue; // 若角色跳得比障礙物高則不阻擋
+                    const closestX = Math.max(b.minX, Math.min(pos.x, b.maxX));
+                    const closestZ = Math.max(b.minZ, Math.min(pos.z, b.maxZ));
+                    const distX = pos.x - closestX;
+                    const distZ = pos.z - closestZ;
+                    const distSq = distX * distX + distZ * distZ;
+                    if (distSq < radius * radius) {
+                        const dist = Math.sqrt(distSq) || 0.0001;
+                        const push = radius - dist;
+                        pos.x += (distX / dist) * push;
+                        pos.z += (distZ / dist) * push;
+                    }
+                }
+            }
+        }
+    }
+
+    // 檢查空間中某點（如 RPG 火箭彈）是否撞擊建築、樹木或岩石
+    function checkPointHitCollider(x, y, z, pad = 0.35) {
+        const gx = Math.floor(x / GRID_CELL), gz = Math.floor(z / GRID_CELL);
+        const list = spatialGrid.get(gx + ',' + gz);
+        if (!list) return false;
+        for (let i = 0; i < list.length; i++) {
+            const b = list[i];
+            if (x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad && y <= b.height + pad) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /* =========================================================================
+       [區塊 6] Three.js 3D 場景建構：地形、公路標線、InstancedMesh、安全區、Boss 領域
+       ========================================================================= */
+    let scene, camera, renderer, flashlight, rainPoints;
+    let portalRingMesh = null, returnPortalRingMesh = null, returnPortalMat = null;
+    let weaponGroup = null, weaponRecoil = 0, weaponBob = 0;
+
+    // 動態實體陣列（喪屍、投射物、粒子、3D 掉落物）
+    const zombies = [];
+    const projectiles = [];
+    const particles = [];
+    const lootDrops = [];
+
+    // 共用幾何體與材質池（避免激戰時反覆 new/dispose 造成 GC 卡頓）
+    const sharedGeo = {};
+    const sharedMat = {};
+
+    function initSharedResources() {
+        sharedGeo.box = new THREE.BoxGeometry(1, 1, 1);
+        sharedGeo.sphere = new THREE.SphereGeometry(0.5, 8, 8);
+        sharedGeo.ring = new THREE.RingGeometry(0.45, 0.75, 16);
+        sharedGeo.beam = new THREE.CylinderGeometry(0.06, 0.16, 4.5, 6, 1, true);
+        sharedGeo.particle = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+        sharedGeo.eye = new THREE.SphereGeometry(0.055, 6, 6);        // ★ 新增：紅眼球體
+        sharedGeo.eyeGlow = new THREE.SphereGeometry(0.082, 6, 6);    // ★ 新增（可選）：紅眼微光暈
+
+        sharedMat.headshot = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+        sharedMat.blood = new THREE.MeshBasicMaterial({ color: 0xdc2626 });
+        sharedMat.fire = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+        sharedMat.purple = new THREE.MeshBasicMaterial({ color: 0xc084fc });
+        sharedMat.acid = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+        sharedMat.redEye = new THREE.MeshBasicMaterial({ color: 0xff1111 }); // ★ 新增：發光正紅眼
+        sharedMat.redEyeGlow = new THREE.MeshBasicMaterial({          // ★ 新增（可選）：半透明紅光暈
+            color: 0xff0000, transparent: true, opacity: 0.35
+        });
+    }
+
+    function initThreeEngine() {
+        initSharedResources();
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x060b18);
+        scene.fog = new THREE.Fog(0x060b18, 18, GAME_CONFIG.QUALITY_PRESETS[qualityLevel].fogFar);
+
+        camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 260);
+        camera.rotation.order = 'YXZ'; // FPS 標準旋轉順序：先左右偏航再上下俯仰
+        scene.add(camera);
+
+        renderer = new THREE.WebGLRenderer({ canvas: dom.canvas, antialias: controlMode === 'pc', powerPreference: 'high-performance' });
+        applyQualitySettings();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+
+        // 環境月光與半球光照明（永夜氛圍但保持清晰可見度）
+        const hemiLight = new THREE.HemisphereLight(0x5271a8, 0x14202e, 0.82);
+        scene.add(hemiLight);
+        const moonLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+        moonLight.position.set(80, 140, -60);
+        scene.add(moonLight);
+
+        // 玩家隨身戰術手電筒（掛載在鏡頭上）
+        flashlight = new THREE.SpotLight(0xfef9c3, 2.3, 62, Math.PI / 4.2, 0.45, 1.3);
+        flashlight.position.set(0, -0.1, 0);
+        flashlight.target.position.set(0, -0.1, -10);
+        camera.add(flashlight);
+        camera.add(flashlight.target);
+
+        buildFirstPersonWeapon();
+        buildTerrainAndWorld();
+        buildBossArenaAndBoss();
+        buildRainSystem();
+        spawnInitialWildLoot();
+    }
+
+    // 建構 640×640 地形、十字柏油公路與標線、四大安全區、建築、InstancedMesh 樹林與岩石
+    function buildTerrainAndWorld() {
+        // 1. 地形網格（112×112 頂點著色，依生態區自動上色）
+        const seg = 112;
+        const geo = new THREE.PlaneGeometry(GAME_CONFIG.WORLD_SIZE, GAME_CONFIG.WORLD_SIZE, seg, seg);
+        geo.rotateX(-Math.PI / 2);
+        const pos = geo.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+        const c = new THREE.Color();
+
+        for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i), z = pos.getZ(i);
+            const h = getTerrainHeight(x, z);
+            pos.setY(i, h);
+            const biome = getBiomeInfo(x, z).id;
+            if (biome === 'lake') c.setHex(0x164e63);
+            else if (biome === 'desert') c.setHex(0x785532);
+            else if (biome === 'mountain') c.setHex(h > 6 ? 0x64748b : 0x334155);
+            else if (biome === 'city') c.setHex(0x272c38);
+            else if (biome === 'forest') c.setHex(0x143824);
+            else if (biome === 'portal') c.setHex(0x2e1065);
+            else c.setHex(0x1d3f2a);
+            colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+        }
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geo.computeVertexNormals();
+        const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+        scene.add(new THREE.Mesh(geo, terrainMat));
+
+        // 2. 南方月光湖泊半透明水面與木棧道碼頭
+        const waterGeo = new THREE.CircleGeometry(66, 36);
+        waterGeo.rotateX(-Math.PI / 2);
+        const waterMesh = new THREE.Mesh(waterGeo, new THREE.MeshPhongMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.62, shininess: 85 }));
+        waterMesh.position.set(0, -0.08, 165);
+        scene.add(waterMesh);
+        // 木棧道延伸至湖心
+        const dock = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.35, 34), new THREE.MeshLambertMaterial({ color: 0x713f12 }));
+        dock.position.set(0, 0.22, 118);
+        scene.add(dock);
+
+        // 3. 十字柏油公路與 InstancedMesh 標線（黃色中虛線、白色路肩實線、路口斑馬線）
+        const roadMat = new THREE.MeshLambertMaterial({ color: 0x1e2430 });
+        const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(11, 355), roadMat);
+        nsRoad.rotation.x = -Math.PI / 2; nsRoad.position.set(0, 0.06, -65);
+        scene.add(nsRoad);
+        const ewRoad = new THREE.Mesh(new THREE.PlaneGeometry(480, 11), roadMat);
+        ewRoad.rotation.x = -Math.PI / 2; ewRoad.position.set(0, 0.065, 0);
+        scene.add(ewRoad);
+
+        const dummy = new THREE.Object3D();
+        const yellowDashMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+        const whiteLineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+        const dashGeo = new THREE.PlaneGeometry(0.32, 3.6); dashGeo.rotateX(-Math.PI / 2);
+        const dashPositions = [];
+        for (let z = -238; z <= 106; z += 8) if (Math.abs(z) > 8) dashPositions.push({ x: 0, z, rot: 0 });
+        for (let x = -235; x <= 235; x += 8) if (Math.abs(x) > 8) dashPositions.push({ x, z: 0, rot: Math.PI / 2 });
+        const dashInst = new THREE.InstancedMesh(dashGeo, yellowDashMat, dashPositions.length);
+        dashPositions.forEach((p, idx) => {
+            dummy.position.set(p.x, 0.082, p.z); dummy.rotation.set(0, p.rot, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+            dashInst.setMatrixAt(idx, dummy.matrix);
+        });
+        scene.add(dashInst);
+
+        // 白色路肩實線（4 段長線）
+        const shoulderInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.24, 1).rotateX(-Math.PI / 2), whiteLineMat, 8);
+        const shoulders = [
+            { x: -5.1, z: -124, sy: 230, r: 0 }, { x: 5.1, z: -124, sy: 230, r: 0 },
+            { x: -5.1, z: 58,   sy: 102, r: 0 }, { x: 5.1, z: 58,   sy: 102, r: 0 },
+            { x: -124, z: -5.1, sy: 230, r: Math.PI/2 }, { x: -124, z: 5.1, sy: 230, r: Math.PI/2 },
+            { x: 124,  z: -5.1, sy: 230, r: Math.PI/2 }, { x: 124,  z: 5.1, sy: 230, r: Math.PI/2 }
+        ];
+        shoulders.forEach((s, i) => {
+            dummy.position.set(s.x, 0.08, s.z); dummy.rotation.set(0, s.r, 0); dummy.scale.set(1, 1, s.sy); dummy.updateMatrix();
+            shoulderInst.setMatrixAt(i, dummy.matrix);
+        });
+        scene.add(shoulderInst);
+
+        // 中央十字路口四向斑馬線
+        const zebraGeo = new THREE.PlaneGeometry(0.65, 2.8).rotateX(-Math.PI / 2);
+        const zebraInst = new THREE.InstancedMesh(zebraGeo, whiteLineMat, 28);
+        let zIdx = 0;
+        for (let k = -3; k <= 3; k++) {
+            const off = k * 1.35;
+            [ { x: off, z: -7.6, r: 0 }, { x: off, z: 7.6, r: 0 }, { x: -7.6, z: off, r: Math.PI/2 }, { x: 7.6, z: off, r: Math.PI/2 } ].forEach(zItem => {
+                dummy.position.set(zItem.x, 0.084, zItem.z); dummy.rotation.set(0, zItem.r, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+                zebraInst.setMatrixAt(zIdx++, dummy.matrix);
+            });
+        }
+        scene.add(zebraInst);
+
+        // 4. 四大安全區結界光環、8 根發光柱與黑市商店小屋
+        const pillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 3.6, 8);
+        const pillarMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+        const shopWallMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+        const shopRoofMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+
+        SAFEZONES.forEach(sz => {
+            const baseY = getTerrainHeight(sz.x, sz.z);
+            const ring = new THREE.Mesh(
+                new THREE.RingGeometry(sz.radius - 0.55, sz.radius, 48).rotateX(-Math.PI / 2),
+                new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+            );
+            ring.position.set(sz.x, baseY + 0.095, sz.z);
+            scene.add(ring);
+
+            for (let p = 0; p < 8; p++) {
+                const ang = (p / 8) * Math.PI * 2;
+                const px = sz.x + Math.cos(ang) * sz.radius;
+                const pz = sz.z + Math.sin(ang) * sz.radius;
+                const pil = new THREE.Mesh(pillarGeo, pillarMat);
+                pil.position.set(px, getTerrainHeight(px, pz) + 1.8, pz);
+                scene.add(pil);
+            }
+
+            // 商店攤位建築
+            const sy = getTerrainHeight(sz.shopX, sz.shopZ);
+            const booth = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.6, 4.2), shopWallMat);
+            booth.position.set(sz.shopX, sy + 1.8, sz.shopZ);
+            scene.add(booth);
+            const roof = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.35, 4.8), shopRoofMat);
+            roof.position.set(sz.shopX, sy + 3.75, sz.shopZ);
+            scene.add(roof);
+            registerCollider(sz.shopX, sz.shopZ, 2.9, 2.2, sy + 3.8, 'shop');
+        });
+
+        // 5. 東北角深淵傳送祭壇（點擊 E 傳送至地圖外獨立 Boss 領域）
+        const pp = GAME_CONFIG.PORTAL_POS;
+        const py = getTerrainHeight(pp.x, pp.z);
+        const altarBase = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.5, 0.6, 12), new THREE.MeshLambertMaterial({ color: 0x3b0764 }));
+        altarBase.position.set(pp.x, py + 0.3, pp.z);
+        scene.add(altarBase);
+        portalRingMesh = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.35, 10, 28), new THREE.MeshBasicMaterial({ color: 0xd946ef }));
+        portalRingMesh.position.set(pp.x, py + 4.8, pp.z);
+        scene.add(portalRingMesh);
+        const portalLight = new THREE.PointLight(0xd946ef, 2.2, 32);
+        portalLight.position.set(pp.x, py + 5.5, pp.z);
+        scene.add(portalLight);
+
+        // 6. 北城廢墟建築群（18 座高樓與平房，皆註冊空間碰撞箱）
+        const bMat1 = new THREE.MeshLambertMaterial({ color: 0x334155 });
+        const bMat2 = new THREE.MeshLambertMaterial({ color: 0x475569 });
+        const citySpots = [
+            [-32, -105, 14, 14, 12], [32, -105, 14, 12, 16], [-58, -128, 12, 16, 10], [58, -128, 14, 14, 14],
+            [-28, -148, 12, 12, 18], [28, -148, 14, 12, 13], [-68, -165, 15, 14, 11], [68, -165, 13, 15, 15],
+            [-36, -195, 14, 14, 14], [36, -195, 14, 12, 17], [-75, -210, 12, 14, 10], [75, -210, 14, 14, 12],
+            [-24, -230, 14, 12, 15], [24, -230, 14, 14, 13], [-52, -245, 16, 12, 11], [52, -245, 12, 16, 14]
+        ];
+        citySpots.forEach((b, idx) => {
+            const by = getTerrainHeight(b[0], b[1]);
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(b[2], b[4], b[3]), idx % 2 === 0 ? bMat1 : bMat2);
+            mesh.position.set(b[0], by + b[4] / 2, b[1]);
+            scene.add(mesh);
+            registerCollider(b[0], b[1], b[2] / 2, b[3] / 2, by + b[4], 'building');
+        });
+
+        // 7. InstancedMesh 批次渲染 210 棵樹木（僅消耗 2 次 Draw Call）
+        const treeCoords = [];
+        let seed = 1337;
+        const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+        while (treeCoords.length < 210) {
+            const inEastForest = treeCoords.length < 155;
+            const tx = inEastForest ? 75 + rand() * 210 : (rand() * 2 - 1) * 265;
+            const tz = inEastForest ? (rand() * 2 - 1) * 210 : (rand() * 2 - 1) * 265;
+            if (Math.abs(tx) < 12 || Math.abs(tz) < 12) continue;
+            if (getSafezoneAt(tx, tz, 6)) continue;
+            if (Math.hypot(tx, tz - 165) < 70) continue;
+            if (Math.hypot(tx - pp.x, tz - pp.z) < 22) continue;
+            if (tx < -85 && tz > -85) continue; // 不在沙漠長樹
+            if (tz < -85 && Math.abs(tx) < 88) continue; // 不在北城街區長樹
+            treeCoords.push({ x: tx, z: tz, s: 0.8 + rand() * 0.65 });
+        }
+        const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.5, 4.2, 6), new THREE.MeshLambertMaterial({ color: 0x5c3a21 }), treeCoords.length);
+        const leafInst = new THREE.InstancedMesh(new THREE.ConeGeometry(2.3, 6.2, 7), new THREE.MeshLambertMaterial({ color: 0x166534 }), treeCoords.length);
+        treeCoords.forEach((t, i) => {
+            const ty = getTerrainHeight(t.x, t.z);
+            dummy.position.set(t.x, ty + 2.1 * t.s, t.z); dummy.rotation.set(0, rand() * 6, 0); dummy.scale.set(t.s, t.s, t.s); dummy.updateMatrix();
+            trunkInst.setMatrixAt(i, dummy.matrix);
+            dummy.position.set(t.x, ty + 5.8 * t.s, t.z); dummy.updateMatrix();
+            leafInst.setMatrixAt(i, dummy.matrix);
+            registerCollider(t.x, t.z, 0.75 * t.s, 0.75 * t.s, ty + 7 * t.s, 'tree');
+        });
+        scene.add(trunkInst);
+        scene.add(leafInst);
+
+        // 8. InstancedMesh 批次渲染 150 塊沙漠／山脈岩石（僅消耗 1 次 Draw Call）
+        const rockCoords = [];
+        while (rockCoords.length < 150) {
+            const rx = -65 - rand() * 225;
+            const rz = (rand() * 2 - 1) * 240;
+            if (Math.abs(rz) < 12) continue;
+            if (getSafezoneAt(rx, rz, 6)) continue;
+            rockCoords.push({ x: rx, z: rz, s: 1.2 + rand() * 2.4 });
+        }
+        const rockInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.1, 0), new THREE.MeshLambertMaterial({ color: 0x78716c }), rockCoords.length);
+        rockCoords.forEach((r, i) => {
+            const ry = getTerrainHeight(r.x, r.z);
+            dummy.position.set(r.x, ry + r.s * 0.55, r.z); dummy.rotation.set(rand()*3, rand()*3, 0); dummy.scale.set(r.s * 1.15, r.s * 0.8, r.s); dummy.updateMatrix();
+            rockInst.setMatrixAt(i, dummy.matrix);
+            registerCollider(r.x, r.z, r.s * 0.9, r.s * 0.9, ry + r.s * 1.4, 'rock');
+        });
+        scene.add(rockInst);
+    }
+
+    // 建構地圖外獨立「深淵暴君 Boss 領域」與深淵暴君 3D 模型
+    function buildBossArenaAndBoss() {
+        const ba = GAME_CONFIG.BOSS_ARENA;
+        // 圓形黑曜石競技場地板
+        const floor = new THREE.Mesh(
+            new THREE.CylinderGeometry(ba.radius + 2, ba.radius + 3, 2, 32),
+            new THREE.MeshLambertMaterial({ color: 0x1e1b2e })
+        );
+        floor.position.set(ba.x, -1, ba.z);
+        scene.add(floor);
+
+        // 競技場紫色結界牆與 12 根符文巨柱
+        const arenaRing = new THREE.Mesh(
+            new THREE.RingGeometry(ba.radius - 0.8, ba.radius, 48).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0xa855f7, side: THREE.DoubleSide })
+        );
+        arenaRing.position.set(ba.x, 0.08, ba.z);
+        scene.add(arenaRing);
+
+        const obsMat = new THREE.MeshLambertMaterial({ color: 0x2e1065 });
+        for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * Math.PI * 2;
+            const px = ba.x + Math.cos(a) * (ba.radius - 1.5);
+            const pz = ba.z + Math.sin(a) * (ba.radius - 1.5);
+            const pil = new THREE.Mesh(new THREE.BoxGeometry(2.2, 11, 2.2), obsMat);
+            pil.position.set(px, 5.5, pz);
+            scene.add(pil);
+            registerCollider(px, pz, 1.2, 1.2, 11, 'boss_pillar');
+        }
+
+        // Boss 領域專屬紫羅蘭照明
+        const bossLight = new THREE.PointLight(0xc084fc, 2.4, 75);
+        bossLight.position.set(ba.x, 18, ba.z);
+        scene.add(bossLight);
+
+        // 領域南側的返程傳送門（Boss 存活時為紅色封印，擊敗後轉為綠色開啟）
+        returnPortalMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+        returnPortalRingMesh = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.3, 10, 24), returnPortalMat);
+        returnPortalRingMesh.position.set(ba.x, 3.6, ba.z + 24);
+        scene.add(returnPortalRingMesh);
+
+        // 建構深淵暴君 Boss 多部件 3D 模型（含明顯發光頭部供爆頭判定）
+        const g = new THREE.Group();
+        const bodyMat = new THREE.MeshLambertMaterial({ color: 0x3b0764 });
+        const glowMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.6, 1.4), bodyMat); torso.position.y = 2.6; g.add(torso);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 1.15), new THREE.MeshLambertMaterial({ color: 0x581c87 })); head.position.y = 4.65; g.add(head);
+        const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.1), glowMat); eyeL.position.set(-0.26, 4.72, 0.6); g.add(eyeL);
+        const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.1), glowMat); eyeR.position.set(0.26, 4.72, 0.6); g.add(eyeR);
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(0.7, 0.9, 5), new THREE.MeshBasicMaterial({ color: 0xfacc15 })); crown.position.y = 5.65; g.add(crown);
+        const armL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.3, 0.75), bodyMat); armL.position.set(-1.55, 2.5, 0.35); g.add(armL);
+        const armR = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.3, 0.75), bodyMat); armR.position.set(1.55, 2.5, 0.35); g.add(armR);
+        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.5, 0.8), bodyMat); legL.position.set(-0.6, 0.75, 0); g.add(legL);
+        const legR = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.5, 0.8), bodyMat); legR.position.set(0.6, 0.75, 0); g.add(legR);
+        g.userData = { armL, armR, legL, legR };
+        g.position.set(bossState.x, 0, bossState.z);
+        scene.add(g);
+        bossState.mesh = g;
+    }
+
+    // 建構跟隨玩家的永夜細雨粒子
+    function buildRainSystem() {
+        if (rainPoints) scene.remove(rainPoints);
+        const count = GAME_CONFIG.QUALITY_PRESETS[qualityLevel].rainCount;
+        const arr = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+            arr[i * 3] = (Math.random() - 0.5) * 44;
+            arr[i * 3 + 1] = Math.random() * 24;
+            arr[i * 3 + 2] = (Math.random() - 0.5) * 44;
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+        rainPoints = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x93c5fd, size: 0.14, transparent: true, opacity: 0.55 }));
+        scene.add(rainPoints);
+    }
+
+    // 套用畫質預設（低／中／高）
+    function applyQualitySettings() {
+        const preset = GAME_CONFIG.QUALITY_PRESETS[qualityLevel];
+        if (renderer) renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.pixelRatio));
+        if (scene && scene.fog) scene.fog.far = preset.fogFar;
+        if (scene) buildRainSystem();
+        const btn = document.getElementById('btn-pause-quality');
+        if (btn) btn.textContent = `⚡ 畫質: ${preset.label}`;
+    }
+
+    /* =========================================================================
+       [區塊 7] 第一人稱手臂與武器模型、開火、爆頭判定與 RPG 火箭跳
+       ========================================================================= */
+    function buildFirstPersonWeapon() {
+        if (weaponGroup) camera.remove(weaponGroup);
+        weaponGroup = new THREE.Group();
+        const w = WEAPONS.find(item => item.id === player.currentWeaponId) || WEAPONS[2];
+
+        // 右手臂模型（戰術袖套 + 手掌）
+        const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.42), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+        sleeve.position.set(0.28, -0.29, -0.26);
+        weaponGroup.add(sleeve);
+        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.14), new THREE.MeshLambertMaterial({ color: 0xd6a584 }));
+        hand.position.set(0.26, -0.25, -0.45);
+        weaponGroup.add(hand);
+
+        // 依不同武器繪製對應 3D 外觀
+        const mat = new THREE.MeshLambertMaterial({ color: w.color });
+        if (w.id === 'knife') {
+            const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.07, 0.36), mat);
+            blade.position.set(0.26, -0.20, -0.62); weaponGroup.add(blade);
+        } else if (w.id !== 'fists') {
+            const len = w.id === 'sniper' || w.id === 'rpg' ? 0.85 : (w.id === 'pistol' ? 0.32 : 0.58);
+            const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, len), mat);
+            barrel.position.set(0.24, -0.22, -0.48 - len * 0.35);
+            weaponGroup.add(barrel);
+            if (w.id === 'sniper') {
+                const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.28, 8).rotateX(Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x0f172a }));
+                scope.position.set(0.24, -0.13, -0.64); weaponGroup.add(scope);
+            }
+        }
+        camera.add(weaponGroup);
+    }
+
+    // 切換狙擊倍鏡（開鏡時自動隱藏 3D 槍模並將手機開鏡鍵改為「❌ 關鏡」）
+    function setSniperScope(enabled) {
+        const w = getCurrentWeapon();
+        player.isScoped = enabled && w.id === 'sniper';
+        camera.fov = player.isScoped ? 24 : 72;
+        camera.updateProjectionMatrix();
+        dom.sniperScope.style.display = player.isScoped ? 'block' : 'none';
+        dom.btnUnscope.style.display = player.isScoped ? 'block' : 'none';
+        if (weaponGroup) weaponGroup.visible = !player.isScoped;
+        dom.mobileAimIcon.textContent = player.isScoped ? '❌' : '🔭';
+        dom.mobileAimLabel.textContent = player.isScoped ? '關鏡' : '開鏡';
+        dom.btnMobileAim.className = player.isScoped
+            ? 'w-14 h-12 rounded-2xl bg-rose-600/95 border-2 border-white flex flex-col items-center justify-center shadow-xl text-xs font-black'
+            : 'w-14 h-12 rounded-2xl bg-sky-900/80 active:bg-sky-600 border border-sky-400/60 flex flex-col items-center justify-center shadow-lg text-xs font-bold';
+    }
+
+    function getCurrentWeapon() {
+        return WEAPONS.find(w => w.id === player.currentWeaponId) || WEAPONS[0];
+    }
+
+    function equipWeapon(id) {
+        if (id !== 'fists' && !player.ownedWeapons.includes(id)) return;
+        player.currentWeaponId = id;
+        player.isReloading = false;
+        setSniperScope(false);
+        buildFirstPersonWeapon();
+        updateHUD(true);
+    }
+
+    function cycleWeapon(dir) {
+        const list = player.ownedWeapons.length ? player.ownedWeapons : ['fists'];
+        const idx = list.indexOf(player.currentWeaponId);
+        const nextIdx = (idx + dir + list.length) % list.length;
+        equipWeapon(list[nextIdx]);
+    }
+
+    function startReload() {
+        const w = getCurrentWeapon();
+        if (w.magSize <= 0 || player.isReloading) return;
+        if (player.magAmmo[w.id] >= w.magSize || (player.reserveAmmo[w.id] || 0) <= 0) return;
+        player.isReloading = true;
+        player.reloadEndTime = performance.now() + w.reloadTime * 1000;
+        setSniperScope(false);
+        playTone(300, 460, 0.16, 'triangle', 0.1);
+        showToast(`🔄 ${w.name} 更換彈匣中...`, w.reloadTime * 1000);
+        updateHUD(false);
+    }
+
+    // 暫存射擊向量（零配置優化）
+    const tmpOrigin = new THREE.Vector3();
+    const tmpDir = new THREE.Vector3();
+    const tmpToTarget = new THREE.Vector3();
+
+    function tryFireWeapon(nowMs) {
+        const w = getCurrentWeapon();
+        if (player.isReloading) return;
+        if (nowMs - player.lastFireTime < w.fireRate * 1000) return;
+
+        if (w.magSize > 0) {
+            if ((player.magAmmo[w.id] || 0) <= 0) {
+                startReload();
+                return;
+            }
+            player.magAmmo[w.id]--;
+        }
+
+        player.lastFireTime = nowMs;
+        weaponRecoil = w.type === 'melee' ? 0.25 : (w.id === 'sniper' || w.id === 'rpg' ? 0.22 : 0.09);
+        playWeaponSound(w);
+
+        camera.getWorldPosition(tmpOrigin);
+        camera.getWorldDirection(tmpDir);
+
+        // RPG-7 發射實體火箭彈（可炸地面、喪屍、樹岩、建築並觸發火箭跳）
+        if (w.type === 'rpg') {
+            spawnProjectile('rocket', tmpOrigin.clone().addScaledVector(tmpDir, 0.9), tmpDir.clone().multiplyScalar(42), GAME_CONFIG.COMBAT.RPG_DAMAGE);
+            updateHUD(false);
+            return;
+        }
+
+        // 一般槍械／散彈槍／軍刀命中判定（含獨立頭部球爆頭判定）
+        const pellets = w.pellets || 1;
+        let hitAny = false, hitHead = false;
+        const spread = player.isScoped ? 0.0005 : w.spread;
+
+        for (let p = 0; p < pellets; p++) {
+            const dir = tmpDir.clone();
+            if (spread > 0) {
+                dir.x += (Math.random() - 0.5) * spread;
+                dir.y += (Math.random() - 0.5) * spread;
+                dir.z += (Math.random() - 0.5) * spread;
+                dir.normalize();
+            }
+            const res = raycastCombatTargets(tmpOrigin, dir, w.range, w.type === 'melee');
+            if (res) {
+                hitAny = true;
+                const mult = res.isHead ? (w.id === 'sniper' ? GAME_CONFIG.COMBAT.HEADSHOT_MULT_SNIPER : GAME_CONFIG.COMBAT.HEADSHOT_MULT_DEFAULT) : 1.0;
+                const dmg = Math.round(w.damage * mult);
+                if (res.isHead) hitHead = true;
+                if (res.isBoss) damageBoss(dmg, res.isHead, res.hitPoint);
+                else damageZombie(res.zombie, dmg, res.isHead, res.hitPoint);
+            }
+        }
+
+        if (hitAny) triggerHitFeedback(hitHead);
+        updateHUD(false);
+    }
+
+    // 精準射線判定：檢查所有普通喪屍與深淵暴君的「頭部碰撞球」與「身體碰撞球」
+    function raycastCombatTargets(origin, dir, maxRange, isMelee) {
+        let bestDist = maxRange;
+        let bestHit = null;
+
+        // 檢查普通喪屍
+        for (let i = 0; i < zombies.length; i++) {
+            const z = zombies[i];
+            const headY = z.y + 1.85 * z.scale;
+            const bodyY = z.y + 1.05 * z.scale;
+            const headR = (isMelee ? 0.72 : 0.44) * z.scale;
+            const bodyR = (isMelee ? 0.85 : 0.62) * z.scale;
+
+            // 先測頭部碰撞球
+            const dHead = raySphereDist(origin, dir, z.x, headY, z.z, headR);
+            if (dHead > 0 && dHead < bestDist) {
+                bestDist = dHead;
+                bestHit = { zombie: z, isBoss: false, isHead: true, hitPoint: origin.clone().addScaledVector(dir, dHead) };
+            }
+            // 再測身體碰撞球
+            const dBody = raySphereDist(origin, dir, z.x, bodyY, z.z, bodyR);
+            if (dBody > 0 && dBody < bestDist) {
+                bestDist = dBody;
+                bestHit = { zombie: z, isBoss: false, isHead: false, hitPoint: origin.clone().addScaledVector(dir, dBody) };
+            }
+        }
+
+        // 檢查深淵暴君 Boss
+        if (bossState.alive && player.inBossRealm) {
+            const dBossHead = raySphereDist(origin, dir, bossState.x, 4.65, bossState.z, 0.88);
+            if (dBossHead > 0 && dBossHead < bestDist) {
+                bestDist = dBossHead;
+                bestHit = { isBoss: true, isHead: true, hitPoint: origin.clone().addScaledVector(dir, dBossHead) };
+            }
+            const dBossBody = raySphereDist(origin, dir, bossState.x, 2.5, bossState.z, 1.55);
+            if (dBossBody > 0 && dBossBody < bestDist) {
+                bestDist = dBossBody;
+                bestHit = { isBoss: true, isHead: false, hitPoint: origin.clone().addScaledVector(dir, dBossBody) };
+            }
+        }
+        return bestHit;
+    }
+
+    function raySphereDist(origin, dir, sx, sy, sz, r) {
+        tmpToTarget.set(sx - origin.x, sy - origin.y, sz - origin.z);
+        const proj = tmpToTarget.dot(dir);
+        if (proj < 0) return -1;
+        const dSq = tmpToTarget.lengthSq() - proj * proj;
+        if (dSq > r * r) return -1;
+        return proj - Math.sqrt(r * r - dSq);
+    }
+
+    // 命中與爆頭視覺＋音效回饋
+    let hitmarkerTimer = null;
+    function triggerHitFeedback(isHead) {
+        dom.hitmarker.style.opacity = '1';
+        dom.hitmarker.style.color = isHead ? '#facc15' : '#f43f5e';
+        dom.hitmarker.style.transform = isHead ? 'scale(1.45)' : 'scale(1.05)';
+        if (isHead) {
+            playHeadshotSound();
+            dom.headshotPop.style.opacity = '1';
+            dom.crosshairDot.style.backgroundColor = '#facc15';
+        }
+        clearTimeout(hitmarkerTimer);
+        hitmarkerTimer = setTimeout(() => {
+            dom.hitmarker.style.opacity = '0';
+            dom.headshotPop.style.opacity = '0';
+            dom.crosshairDot.style.backgroundColor = '#34d399';
+        }, isHead ? 360 : 120);
+    }
+
+    // 投擲高爆手榴彈
+    function throwGrenade() {
+        if ((player.inventory.grenade || 0) <= 0) { showToast('❌ 背包內沒有手榴彈！'); return; }
+        player.inventory.grenade--;
+        camera.getWorldPosition(tmpOrigin);
+        camera.getWorldDirection(tmpDir);
+        const vel = tmpDir.clone().multiplyScalar(19);
+        vel.y += 5.5;
+        spawnProjectile('grenade', tmpOrigin.clone().addScaledVector(tmpDir, 0.8), vel, GAME_CONFIG.COMBAT.GRENADE_DAMAGE);
+        playTone(420, 220, 0.14, 'sine', 0.12);
+        updateHUD(false);
+    }
+
+    // 產生實體投射物（RPG 火箭彈、手榴彈、劇毒酸液、Boss 震盪波、Boss 暗影球）
+    function spawnProjectile(kind, pos, vel, dmg) {
+        let mesh;
+        if (kind === 'shockwave') {
+            mesh = new THREE.Mesh(
+                new THREE.RingGeometry(0.8, 1.8, 28).rotateX(-Math.PI / 2),
+                new THREE.MeshBasicMaterial({ color: 0xc084fc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+            );
+            mesh.position.copy(pos);
+        } else {
+            const mat = kind === 'acid' ? sharedMat.acid : (kind === 'boss_orb' ? sharedMat.purple : (kind === 'rocket' ? sharedMat.fire : sharedMat.headshot));
+            mesh = new THREE.Mesh(sharedGeo.sphere, mat);
+            mesh.scale.setScalar(kind === 'boss_orb' ? 1.15 : 0.45);
+            mesh.position.copy(pos);
+        }
+        scene.add(mesh);
+        projectiles.push({ kind, mesh, vel, dmg, life: kind === 'grenade' ? 2.1 : 4.5, radius: 1.5, hitPlayer: false });
+    }
+
+    // 範圍爆炸處理（支援 RPG 火箭跳推力！）
+    function explodeAt(pos, radius, damage, isRpg = false) {
+        playExplosionSound();
+        spawnParticles(pos, 18, sharedMat.fire, 11);
+
+        // 傷害範圍內喪屍
+        for (let i = zombies.length - 1; i >= 0; i--) {
+            const z = zombies[i];
+            const d = Math.hypot(z.x - pos.x, z.z - pos.z);
+            if (d < radius) damageZombie(z, Math.round(damage * (1 - d / radius * 0.6)), false, pos);
+        }
+        // 傷害深淵暴君
+        if (bossState.alive && player.inBossRealm) {
+            const db = Math.hypot(bossState.x - pos.x, bossState.z - pos.z);
+            if (db < radius + 1.5) damageBoss(Math.round(damage * (1 - db / (radius + 1.5) * 0.5)), false, pos);
+        }
+        // RPG 火箭跳物理推力與微幅自傷
+        const dp = Math.hypot(player.x - pos.x, player.y - pos.y, player.z - pos.z);
+        if (dp < radius) {
+            if (isRpg) {
+                const factor = 1 - dp / radius * 0.5;
+                player.vy = Math.max(player.vy, GAME_CONFIG.COMBAT.ROCKET_JUMP_UP_FORCE * factor);
+                const pushDirX = (player.x - pos.x) / (dp || 1);
+                const pushDirZ = (player.z - pos.z) / (dp || 1);
+                player.vx += pushDirX * GAME_CONFIG.COMBAT.ROCKET_JUMP_PUSH_FORCE * factor;
+                player.vz += pushDirZ * GAME_CONFIG.COMBAT.ROCKET_JUMP_PUSH_FORCE * factor;
+                player.onGround = false;
+                if (GAME_CONFIG.COMBAT.ROCKET_JUMP_SELF_DMG > 0) damagePlayer(Math.round(GAME_CONFIG.COMBAT.ROCKET_JUMP_SELF_DMG * factor), false);
+                showToast('🚀 火箭跳飛躍！', 1100);
+            } else {
+                damagePlayer(Math.round(45 * (1 - dp / radius)), false);
+            }
+        }
+    }
+
+    function spawnParticles(pos, count, mat, speed = 6) {
+        if (particles.length > 90) return;
+        for (let i = 0; i < count; i++) {
+            const m = new THREE.Mesh(sharedGeo.particle, mat);
+            m.position.copy(pos);
+            scene.add(m);
+            particles.push({
+                mesh: m,
+                vx: (Math.random() - 0.5) * speed,
+                vy: Math.random() * speed * 0.8 + 1.5,
+                vz: (Math.random() - 0.5) * speed,
+                life: 0.35 + Math.random() * 0.35
+            });
+        }
+    }
+
+    /* =========================================================================
+       [區塊 8] 喪屍生成／避障 AI、深淵暴君雙技能與 3D 戰利品磁吸系統
+       ========================================================================= */
+    function createZombieMesh(typeDef) {
+        const g = new THREE.Group();
+        const mat = new THREE.MeshLambertMaterial({ color: typeDef.color });
+        const headMat = new THREE.MeshLambertMaterial({ color: 0x84cc16 });
+        const torso = new THREE.Mesh(sharedGeo.box, mat); torso.scale.set(0.72, 0.95, 0.42); torso.position.y = 1.15; g.add(torso);
+        const head = new THREE.Mesh(sharedGeo.box, headMat); head.scale.set(0.52, 0.52, 0.52); head.position.y = 1.88; g.add(head);
+
+        // ★ 新增：頭部正面 (+Z) 左右兩隻發光紅眼與微光暈
+        for (const side of [-1, 1]) {
+            const eye = new THREE.Mesh(sharedGeo.eye, sharedMat.redEye);
+            eye.position.set(side * 0.12, 1.93, 0.27);
+            g.add(eye);
+
+            // （可選）外層微發光紅暈
+            const glow = new THREE.Mesh(sharedGeo.eyeGlow, sharedMat.redEyeGlow);
+            glow.position.set(side * 0.12, 1.93, 0.27);
+            g.add(glow);
+        }
+
+        const armL = new THREE.Mesh(sharedGeo.box, mat); armL.scale.set(0.22, 0.72, 0.22); armL.position.set(-0.48, 1.28, 0.28); armL.rotation.x = -1.2; g.add(armL);
+        const armR = new THREE.Mesh(sharedGeo.box, mat); armR.scale.set(0.22, 0.72, 0.22); armR.position.set(0.48, 1.28, 0.28); armR.rotation.x = -1.2; g.add(armR);
+        const legL = new THREE.Mesh(sharedGeo.box, mat); legL.scale.set(0.26, 0.75, 0.26); legL.position.set(-0.2, 0.38, 0); g.add(legL);
+        const legR = new THREE.Mesh(sharedGeo.box, mat); legR.scale.set(0.26, 0.75, 0.26); legR.position.set(0.2, 0.38, 0); g.add(legR);
+        g.scale.setScalar(typeDef.scale);
+        g.userData = { legL, legR };
+        return g;
+    }
+
+    // ★ 修改：加上 minDist / maxDist 預設參數，並回傳 true / false
+    function spawnZombieNearPlayer(minDist = GAME_CONFIG.ENEMIES.SPAWN_MIN_DIST, maxDist = GAME_CONFIG.ENEMIES.SPAWN_MAX_DIST) {
+        // Boss 領域內嚴格禁止生成任何普通喪屍
+        if (player.inBossRealm || zombies.length >= GAME_CONFIG.ENEMIES.MAX_ZOMBIES) return false;
+        const angle = Math.random() * Math.PI * 2;
+        const dist = minDist + Math.random() * (maxDist - minDist);
+        const x = Math.max(-GAME_CONFIG.WORLD_HALF + 12, Math.min(GAME_CONFIG.WORLD_HALF - 12, player.x + Math.cos(angle) * dist));
+        const z = Math.max(-GAME_CONFIG.WORLD_HALF + 12, Math.min(GAME_CONFIG.WORLD_HALF - 12, player.z + Math.sin(angle) * dist));
+        if (getSafezoneAt(x, z, 5)) return false;
+        if (getTerrainHeight(x, z) < -0.25) return false; // 不在水深處生怪
+
+        // 依權重隨機挑選 4 種喪屍之一
+        const roll = Math.random() * 100;
+        let acc = 0, typeKey = 'walker';
+        for (const k in ZOMBIE_TYPES) { acc += ZOMBIE_TYPES[k].weight; if (roll <= acc) { typeKey = k; break; } }
+        const def = ZOMBIE_TYPES[typeKey];
+        const y = getTerrainHeight(x, z);
+        const mesh = createZombieMesh(def);
+        mesh.position.set(x, y, z);
+        scene.add(mesh);
+
+        zombies.push({
+            type: typeKey, def, mesh, x, y, z, hp: def.hp, scale: def.scale,
+            patrolAngle: Math.random() * Math.PI * 2, patrolTimer: 2 + Math.random() * 3,
+            lastAttack: 0, walkPhase: Math.random() * 6
+        });
+        return true;
+    }
+
+    // ★ 新增：開局／返回主世界時一口氣生成至少 20 隻喪屍
+    function spawnInitialZombies(targetCount = GAME_CONFIG.ENEMIES.INITIAL_ZOMBIES) {
+        if (player.inBossRealm) return;
+        let attempts = 0;
+        const maxAttempts = targetCount * 15; // 防止安全區或湖面擋住造成無窮迴圈
+        while (zombies.length < targetCount && attempts < maxAttempts) {
+            attempts++;
+            // 前 12 隻放在安全結界外圍較近處 (26m ~ 65m)，其餘散布於 55m ~ 125m
+            const near = zombies.length < 12;
+            spawnZombieNearPlayer(near ? 26 : 55, near ? 65 : 125);
+        }
+    }
+
+
+    function damageZombie(z, dmg, isHead, hitPos) {
+        const idx = zombies.indexOf(z);
+        if (idx === -1) return;
+        z.hp -= dmg;
+        spawnParticles(hitPos, isHead ? 9 : 4, isHead ? sharedMat.headshot : sharedMat.blood, 6);
+        if (z.hp <= 0) {
+            scene.remove(z.mesh);
+            zombies.splice(idx, 1);
+            player.kills++;
+            if (isHead) player.headshots++;
+            const bonus = isHead ? GAME_CONFIG.COMBAT.HEADSHOT_BONUS_CASH : 0;
+            spawnLootDrop(z.x, z.z, 'cash', z.def.cash + bonus);
+            // 隨機掉落變異樣本、彈藥或補給品
+            const r = Math.random();
+            if (r < 0.36) spawnLootDrop(z.x + 0.7, z.z, 'tissue', 1);
+            else if (r < 0.56) spawnLootDrop(z.x - 0.7, z.z, 'ammo_pack', 1);
+            else if (r < 0.70) spawnLootDrop(z.x, z.z + 0.7, Math.random() < 0.5 ? 'ration' : 'water', 1);
+            else if (r < 0.80) spawnLootDrop(z.x, z.z - 0.7, Math.random() < 0.5 ? 'bandage' : 'grenade', 1);
+            if (isHead) showToast(`💀 爆頭擊殺 ${z.def.name}！額外賞金 +$${bonus}`, 1400);
+            updateHUD(true);
+        }
+    }
+
+    function damageBoss(dmg, isHead, hitPos) {
+        if (!bossState.alive) return;
+        bossState.hp = Math.max(0, bossState.hp - dmg);
+        spawnParticles(hitPos, isHead ? 12 : 6, isHead ? sharedMat.headshot : sharedMat.purple, 8);
+        if (bossState.hp <= 0) {
+            bossState.alive = false;
+            bossState.respawnTimer = GAME_CONFIG.ENEMIES.BOSS_RESPAWN_TIME;
+            if (bossState.mesh) bossState.mesh.visible = false;
+            if (returnPortalMat) returnPortalMat.color.setHex(0x10b981); // 解除封印：返程門變綠！
+            player.kills++;
+            if (isHead) player.headshots++;
+            const bonus = isHead ? GAME_CONFIG.COMBAT.BOSS_HEADSHOT_BONUS_CASH : 0;
+            playBossRoar();
+            spawnLootDrop(bossState.x, bossState.z, 'abyss_core', 1);
+            spawnLootDrop(bossState.x + 1.5, bossState.z, 'cash', 350 + bonus);
+            spawnLootDrop(bossState.x - 1.5, bossState.z, 'medkit', 1);
+            showToast('🏆 你擊敗了深淵暴君！空間封印已解除，快前往綠色傳送門返程！', 5000);
+            saveGameProgress(true);
+        }
+        updateHUD(true);
+    }
+
+    function damagePlayer(amount, isPoison = false) {
+        if (!isGameRunning || player.hp <= 0) return;
+        // 護甲吸收 60% 物理傷害（中毒無視護甲）
+        let hpLoss = amount;
+        if (!isPoison && player.armor > 0) {
+            const absorbed = Math.min(player.armor, Math.ceil(amount * 0.6));
+            player.armor -= absorbed;
+            hpLoss = amount - absorbed;
+        }
+        player.hp = Math.max(0, player.hp - hpLoss);
+        dom.damageVig.style.opacity = '0.9';
+        setTimeout(() => { dom.damageVig.style.opacity = '0'; }, 180);
+        if (player.hp <= 0) handlePlayerDeath();
+        updateHUD(false);
+    }
+
+    function handlePlayerDeath() {
+        isPaused = true;
+        input.firing = false;
+        setSniperScope(false);
+        playDeathSound();
+        if (document.pointerLockElement) document.exitPointerLock();
+        document.getElementById('go-kills').textContent = player.kills;
+        document.getElementById('go-headshots').textContent = player.headshots;
+        document.getElementById('go-money').textContent = '$' + player.money;
+        document.getElementById('go-explore').textContent = getExplorationPercent() + '%';
+        openModal('gameover-screen');
+    }
+
+    // 產生地面 3D 發光戰利品（附帶旋轉方塊、地面脈衝光環與垂直信標光柱）
+    function spawnLootDrop(x, z, kind, amount = 1, pickupDelay = 0) {
+        if (lootDrops.length > 75) {
+            const old = lootDrops.shift();
+            scene.remove(old.group);
+        }
+        const colorMap = {
+            cash: 0xfacc15, abyss_core: 0xd946ef, tissue: 0xa855f7,
+            ammo_pack: 0x38bdf8, medkit: 0xf43f5e, bandage: 0xfb7185,
+            armor_vest: 0x6366f1, ration: 0xf97316, beef_can: 0xea580c,
+            water: 0x22d3ee, energy_drink: 0x34d399, grenade: 0x84cc16
+        };
+        const col = colorMap[kind] || 0xf8fafc;
+        const g = new THREE.Group();
+        const box = new THREE.Mesh(sharedGeo.box, new THREE.MeshBasicMaterial({ color: col }));
+        box.scale.set(0.45, 0.45, 0.45);
+        box.position.y = 0.55;
+        g.add(box);
+        const ring = new THREE.Mesh(sharedGeo.ring, new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }));
+        ring.rotation.x = -Math.PI / 2; ring.position.y = 0.08;
+        g.add(ring);
+        const beam = new THREE.Mesh(sharedGeo.beam, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, depthWrite: false }));
+        beam.position.y = 2.3;
+        g.add(beam);
+
+        const y = getTerrainHeight(x, z);
+        g.position.set(x, y, z);
+        scene.add(g);
+        lootDrops.push({ group: g, box, x, y, z, kind, amount, cooldown: pickupDelay, phase: Math.random() * 6 });
+    }
+
+    // 在野外隨機生成彈藥、急救包與手榴彈供玩家探索拾取
+    function spawnInitialWildLoot() {
+        const kinds = ['ammo_pack', 'medkit', 'grenade', 'ration', 'water', 'armor_vest'];
+        for (let i = 0; i < GAME_CONFIG.LOOT.MAX_WILD_LOOT; i++) {
+            const x = (Math.random() * 2 - 1) * 260;
+            const z = (Math.random() * 2 - 1) * 260;
+            if (getTerrainHeight(x, z) < -0.2) continue;
+            spawnLootDrop(x, z, kinds[i % kinds.length], 1);
+        }
+    }
+
+    /* =========================================================================
+       [區塊 9] 左上角旋轉雷達小地圖（人物箭頭）與 64×64 免捲動世界戰術大地圖
+       ========================================================================= */
+    function updateFogOfWar() {
+        if (player.inBossRealm) return;
+        const g = GAME_CONFIG.FOG_GRID;
+        const cx = Math.floor(((player.x + GAME_CONFIG.WORLD_HALF) / GAME_CONFIG.WORLD_SIZE) * g);
+        const cz = Math.floor(((player.z + GAME_CONFIG.WORLD_HALF) / GAME_CONFIG.WORLD_SIZE) * g);
+        const r = 3;
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+                if (dx * dx + dz * dz > r * r) continue;
+                const nx = cx + dx, nz = cz + dz;
+                if (nx >= 0 && nx < g && nz >= 0 && nz < g) fogGrid[nz * g + nx] = 1;
+            }
+        }
+    }
+
+    function getExplorationPercent() {
+        let sum = 0;
+        for (let i = 0; i < fogGrid.length; i++) sum += fogGrid[i];
+        return Math.max(1, Math.round((sum / fogGrid.length) * 100));
+    }
+
+    // 繪製左上角旋轉雷達小地圖（修正旋轉方向與置中人物方向箭頭）
+    function renderMinimap() {
+        const cvs = dom.minimapCanvas;
+        const ctx = cvs.getContext('2d');
+        const w = cvs.width, h = cvs.height;
+        const cx = w / 2, cy = h / 2, rad = Math.min(cx, cy) - 2;
+        const scale = rad / GAME_CONFIG.MINIMAP_RANGE;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.save();
+        ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.clip();
+        ctx.fillStyle = player.inBossRealm ? '#1e1035' : '#08121f';
+        ctx.fillRect(0, 0, w, h);
+
+        // 依玩家面向 player.yaw 旋轉雷達座標系（使畫面正上方永遠等於玩家眼前方向）
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(player.yaw);
+
+        if (!player.inBossRealm) {
+            // 繪製十字公路
+            ctx.fillStyle = 'rgba(148,163,184,0.32)';
+            ctx.fillRect((-player.x - 5.5) * scale, (-player.z - 245) * scale, 11 * scale, 360 * scale);
+            ctx.fillRect((-player.x - 245) * scale, (-player.z - 5.5) * scale, 490 * scale, 11 * scale);
+
+            // 繪製四大安全區商店（超出雷達半徑時釘在邊緣作為導航指標）
+            SAFEZONES.forEach(sz => {
+                const dx = (sz.x - player.x) * scale, dz = (sz.z - player.z) * scale;
+                const d = Math.hypot(dx, dz);
+                if (d < rad) {
+                    ctx.fillStyle = 'rgba(16,185,129,0.28)';
+                    ctx.beginPath(); ctx.arc(dx, dz, sz.radius * scale, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = '#34d399';
+                    ctx.beginPath(); ctx.arc(dx, dz, 3.2, 0, Math.PI * 2); ctx.fill();
+                } else {
+                    ctx.fillStyle = '#34d399';
+                    ctx.beginPath(); ctx.arc((dx / d) * (rad - 5), (dz / d) * (rad - 5), 3, 0, Math.PI * 2); ctx.fill();
+                }
+            });
+
+            // 繪製東北傳送祭壇導航點
+            const pdx = (GAME_CONFIG.PORTAL_POS.x - player.x) * scale;
+            const pdz = (GAME_CONFIG.PORTAL_POS.z - player.z) * scale;
+            const pd = Math.hypot(pdx, pdz);
+            ctx.fillStyle = '#e879f9';
+            ctx.beginPath();
+            ctx.arc(pd < rad ? pdx : (pdx / pd) * (rad - 5), pd < rad ? pdz : (pdz / pd) * (rad - 5), 3.6, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            // Boss 領域內顯示競技場圓圈與 Boss 位置
+            const bx = (GAME_CONFIG.BOSS_ARENA.x - player.x) * scale;
+            const bz = (GAME_CONFIG.BOSS_ARENA.z - player.z) * scale;
+            ctx.strokeStyle = '#a855f7'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(bx, bz, GAME_CONFIG.BOSS_ARENA.radius * scale, 0, Math.PI * 2); ctx.stroke();
+            if (bossState.alive) {
+                ctx.fillStyle = '#f43f5e';
+                ctx.beginPath(); ctx.arc((bossState.x - player.x) * scale, (bossState.z - player.z) * scale, 5, 0, Math.PI * 2); ctx.fill();
+            }
+        }
+
+        // 繪製地面掉落物與喪屍紅點
+        ctx.fillStyle = '#facc15';
+        for (let i = 0; i < lootDrops.length; i++) {
+            const l = lootDrops[i];
+            const dx = (l.x - player.x) * scale, dz = (l.z - player.z) * scale;
+            if (dx * dx + dz * dz < rad * rad) ctx.fillRect(dx - 1.4, dz - 1.4, 2.8, 2.8);
+        }
+        ctx.fillStyle = '#f43f5e';
+        for (let i = 0; i < zombies.length; i++) {
+            const z = zombies[i];
+            const dx = (z.x - player.x) * scale, dz = (z.z - player.z) * scale;
+            if (dx * dx + dz * dz < rad * rad) { ctx.beginPath(); ctx.arc(dx, dz, 2.3, 0, Math.PI * 2); ctx.fill(); }
+        }
+
+        // 北方 N 方位指標
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = `900 ${Math.max(9, Math.round(w * 0.09))}px Inter`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('N', 0, -rad + 9);
+        ctx.restore();
+
+        // 置中繪製「人物前方視野扇形」與「人物方向箭頭」
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.fillStyle = 'rgba(52,211,153,0.18)';
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, rad * 0.55, -Math.PI * 0.72, -Math.PI * 0.28); ctx.closePath(); ctx.fill();
+
+        const arrow = Math.max(5.5, w * 0.062);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#020617';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -arrow * 1.35);
+        ctx.lineTo(arrow * 0.9, arrow * 0.95);
+        ctx.lineTo(0, arrow * 0.45);
+        ctx.lineTo(-arrow * 0.9, arrow * 0.95);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        ctx.restore();
+    }
+
+    // 繪製全裝置免捲動 64×64 世界戰術大地圖（含隨視角旋轉之人物方向箭頭）
+    function renderWorldMap() {
+        const card = document.getElementById('map-card');
+        const body = document.getElementById('map-body');
+        const legend = document.getElementById('map-legend');
+        const header = document.getElementById('map-header');
+        const cvs = dom.worldMapCanvas;
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const isLandscape = vw > vh && vw >= 560;
+
+        // 依橫直屏自動排版：橫屏左右並排，直屏上下緊湊且精算剩餘高度避免捲動
+        body.style.flexDirection = isLandscape ? 'row' : 'column';
+        legend.style.width = isLandscape ? '210px' : '100%';
+        const availW = vw * 0.92 - (isLandscape ? 250 : 32);
+        const availH = vh * 0.90 - header.offsetHeight - (isLandscape ? 36 : (legend.offsetHeight + 46));
+        const size = Math.max(170, Math.min(520, Math.floor(Math.min(availW, availH))));
+
+        cvs.style.width = size + 'px';
+        cvs.style.height = size + 'px';
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        cvs.width = Math.round(size * dpr);
+        cvs.height = Math.round(size * dpr);
+
+        const ctx = cvs.getContext('2d');
+        ctx.scale(dpr, dpr);
+        const g = GAME_CONFIG.FOG_GRID;
+        const cell = size / g;
+
+        // 1. 繪製地形底色
+        ctx.fillStyle = '#0f2419'; ctx.fillRect(0, 0, size, size);
+        ctx.fillStyle = '#242b38'; ctx.fillRect(size * 0.34, 0, size * 0.32, size * 0.36); // 北城
+        ctx.fillStyle = '#47331d'; ctx.fillRect(0, size * 0.35, size * 0.36, size * 0.65); // 西漠
+        ctx.fillStyle = '#2d3748'; ctx.fillRect(0, 0, size * 0.36, size * 0.36); // 西北巨峰
+        ctx.fillStyle = '#0c4a6e'; ctx.beginPath(); ctx.arc(size * 0.5, size * 0.76, size * 0.105, 0, Math.PI * 2); ctx.fill(); // 南方湖泊
+
+        // 2. 公路
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(size * 0.5 - 2.5, size * 0.12, 5, size * 0.56);
+        ctx.fillRect(size * 0.12, size * 0.5 - 2.5, size * 0.76, 5);
+
+        // 3. 戰爭迷霧覆蓋層
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.82)';
+        for (let gz = 0; gz < g; gz++) {
+            for (let gx = 0; gx < g; gx++) {
+                if (!fogGrid[gz * g + gx]) ctx.fillRect(gx * cell, gz * cell, cell + 0.6, cell + 0.6);
+            }
+        }
+
+        const toMap = (wx, wz) => ({
+            mx: ((wx + GAME_CONFIG.WORLD_HALF) / GAME_CONFIG.WORLD_SIZE) * size,
+            mz: ((wz + GAME_CONFIG.WORLD_HALF) / GAME_CONFIG.WORLD_SIZE) * size
+        });
+
+        // 4. 安全區商店與東北深淵祭壇標記
+        SAFEZONES.forEach(sz => {
+            const p = toMap(sz.x, sz.z);
+            ctx.fillStyle = 'rgba(16,185,129,0.28)'; ctx.beginPath(); ctx.arc(p.mx, p.mz, 9, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#34d399'; ctx.beginPath(); ctx.arc(p.mx, p.mz, 4.2, 0, Math.PI * 2); ctx.fill();
+        });
+        const pp = toMap(GAME_CONFIG.PORTAL_POS.x, GAME_CONFIG.PORTAL_POS.z);
+        ctx.fillStyle = '#e879f9'; ctx.beginPath(); ctx.arc(pp.mx, pp.mz, 5.5, 0, Math.PI * 2); ctx.fill();
+
+        // 5. 地標文字標籤
+        ctx.fillStyle = 'rgba(241,245,249,0.82)';
+        ctx.font = `700 ${Math.max(9, Math.round(size * 0.032))}px Noto Sans TC`;
+        ctx.textAlign = 'center';
+        ctx.fillText('北城廢墟', size * 0.5, size * 0.18);
+        ctx.fillText('西北巨峰', size * 0.2, size * 0.2);
+        ctx.fillText('深淵祭壇', pp.mx, pp.mz - 9);
+        ctx.fillText('西漠峽谷', size * 0.2, size * 0.58);
+        ctx.fillText('東方密林', size * 0.8, size * 0.54);
+        ctx.fillText('月光湖泊', size * 0.5, size * 0.78);
+
+        // 6. 玩家方向箭頭（若在 Boss 領域則標於右上角提示）
+        if (!player.inBossRealm) {
+            const mp = toMap(player.x, player.z);
+            ctx.save();
+            ctx.translate(mp.mx, mp.mz);
+            ctx.rotate(-player.yaw);
+            ctx.fillStyle = 'rgba(56,189,248,0.28)';
+            ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, 18, -Math.PI * 0.72, -Math.PI * 0.28); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#020617'; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(5.5, 6); ctx.lineTo(0, 2.5); ctx.lineTo(-5.5, 6); ctx.closePath();
+            ctx.fill(); ctx.stroke();
+            ctx.restore();
+        }
+
+        document.getElementById('map-coords-text').textContent = player.inBossRealm
+            ? `目前位於：深淵暴君領域（地圖外） | 主世界探索: ${getExplorationPercent()}%`
+            : `座標: (${Math.round(player.x)}, ${Math.round(player.z)}) | 探索進度: ${getExplorationPercent()}%`;
+        document.getElementById('map-boss-status').textContent = bossState.alive
+            ? '👑 深淵暴君：盤踞於地圖外獨立領域（經由東北祭壇傳送）'
+            : `👑 深淵暴君已擊敗！將於 ${Math.ceil(bossState.respawnTimer)} 秒後重新凝聚。`;
+    }
+
+    /* =========================================================================
+       [區塊 10] HUD 介面更新、背包／黑市商店渲染、響應式縮放與操控事件綁定
+       ========================================================================= */
+    function updateHUD(forceMinimap = true) {
+        dom.hpBar.style.width = `${Math.max(0, (player.hp / GAME_CONFIG.PLAYER.MAX_HP) * 100)}%`;
+        dom.hpText.textContent = `${Math.ceil(player.hp)} / ${GAME_CONFIG.PLAYER.MAX_HP}`;
+        dom.armorBar.style.width = `${Math.max(0, (player.armor / GAME_CONFIG.PLAYER.MAX_ARMOR) * 100)}%`;
+        dom.armorText.textContent = `${Math.ceil(player.armor)} / ${GAME_CONFIG.PLAYER.MAX_ARMOR}`;
+        dom.staminaBar.style.width = `${Math.round(player.stamina)}%`;
+        dom.staminaText.textContent = `${Math.round(player.stamina)}%`;
+        dom.hungerBar.style.width = `${Math.round(player.hunger)}%`;
+        dom.hungerText.textContent = `${Math.round(player.hunger)}%`;
+        dom.thirstBar.style.width = `${Math.round(player.thirst)}%`;
+        dom.thirstText.textContent = `${Math.round(player.thirst)}%`;
+
+        dom.money.textContent = player.money;
+        dom.kills.textContent = player.kills;
+        dom.headshots.textContent = player.headshots;
+        dom.mobileGrenadeCount.textContent = player.inventory.grenade || 0;
+
+        const w = getCurrentWeapon();
+        dom.weaponName.textContent = w.name;
+        dom.ammoText.textContent = w.magSize > 0
+            ? (player.isReloading ? '換彈中...' : `${player.magAmmo[w.id] || 0} / ${player.reserveAmmo[w.id] || 0}`)
+            : '近戰無限';
+
+        const biome = getBiomeInfo(player.x, player.z);
+        dom.biomeBadge.textContent = biome.label;
+
+        // Buff 與 Debuff 徽章列更新
+        const badges = [];
+        if (player.hunger >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD && player.thirst >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD)
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-emerald-900/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold">💚 飽足回血</span>');
+        if (player.speedBuffTimer > 0)
+            badges.push(`<span class="px-2 py-0.5 rounded-full bg-sky-900/90 border border-sky-400/60 text-sky-200 text-[10px] font-bold">⚡ 能量加速 ${Math.ceil(player.speedBuffTimer)}s</span>`);
+        if (biome.id === 'road')
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-slate-800/90 border border-amber-400/50 text-amber-200 text-[10px] font-bold">🛣️ 公路加速</span>');
+        if (biome.id === 'lake')
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold">🌊 涉水減速</span>');
+        if (player.poisonTimer > 0)
+            badges.push(`<span class="px-2 py-0.5 rounded-full bg-lime-950/90 border border-lime-400 text-lime-300 text-[10px] font-bold">🧪 劇毒侵蝕 ${Math.ceil(player.poisonTimer)}s</span>`);
+        dom.buffsBar.innerHTML = badges.join('');
+
+        // 頂部安全區、Boss 獨立血條與生存警告
+        const sz = getSafezoneAt(player.x, player.z);
+        dom.safeBanner.style.display = sz ? 'flex' : 'none';
+        if (sz) dom.safeName.textContent = `🛡️ ${sz.name} 結界庇護中（喪屍無法進入）`;
+
+        dom.bossHud.style.display = (player.inBossRealm && bossState.alive) ? 'block' : 'none';
+        if (player.inBossRealm && bossState.alive) {
+            dom.bossHpText.textContent = `${Math.ceil(bossState.hp)} / ${bossState.maxHp}`;
+            dom.bossHpFill.style.width = `${(bossState.hp / bossState.maxHp) * 100}%`;
+        }
+
+        dom.sealBanner.style.display = player.inBossRealm ? 'flex' : 'none';
+        if (player.inBossRealm) {
+            dom.sealDot.className = bossState.alive ? 'w-2 h-2 rounded-full bg-purple-400 animate-ping' : 'w-2 h-2 rounded-full bg-emerald-400';
+            dom.sealText.textContent = bossState.alive
+                ? '🔒 領域空間封印中：擊敗深淵暴君後方可開啟傳送門離開！'
+                : '🔓 封印已解除！請前往南側綠色傳送門返回主世界。';
+        }
+
+        const lowSurv = player.hunger < 20 || player.thirst < 20;
+        dom.warnBanner.style.display = lowSurv ? 'flex' : 'none';
+        if (lowSurv) dom.warnText.textContent = player.hunger < 20 && player.thirst < 20
+            ? '⚠️ 嚴重飢餓且脫水！請立即開啟背包補充糧食飲水！'
+            : (player.hunger < 20 ? '⚠️ 飽食度過低！請補充食物！' : '⚠️ 嚴重脫水！請補充水分或至南方月光湖飲水！');
+
+        if (forceMinimap) renderMinimap();
+    }
+
+    // 視窗彈出與統一關閉管理
+    function closeAllModals(resume = false) {
+        ['start-screen', 'pause-screen', 'backpack-modal', 'shop-modal', 'map-modal', 'gameover-screen'].forEach(id => {
+            document.getElementById(id).style.display = 'none';
+        });
+        activeModal = null;
+        if (resume && isGameRunning && player.hp > 0) {
+            isPaused = false;
+            if (controlMode === 'pc') requestPointerLockSafely();
+        }
+    }
+
+    function openModal(id) {
+        closeAllModals(false);
+        activeModal = id;
+        isPaused = true;
+        input.firing = false;
+        setSniperScope(false);
+        if (document.pointerLockElement) document.exitPointerLock();
+        document.getElementById(id).style.display = 'flex';
+        if (id === 'backpack-modal') renderBackpackUI();
+        if (id === 'shop-modal') renderShopUI();
+        if (id === 'map-modal') setTimeout(renderWorldMap, 20);
+        if (id === 'pause-screen') updatePauseGuideMode();
+    }
+
+    // 渲染戰術背包（支援裝備／卸下為空手、使用物品、丟棄至地面）
+    function renderBackpackUI() {
+        const wList = document.getElementById('backpack-weapons-list');
+        wList.innerHTML = player.ownedWeapons.map(id => {
+            const w = WEAPONS.find(x => x.id === id);
+            const active = player.currentWeaponId === id;
+            const ammoInfo = w.magSize > 0 ? `彈藥 ${player.magAmmo[id] || 0}/${player.reserveAmmo[id] || 0}` : '近戰武器';
+            return `<div class="bg-slate-950/80 border ${active ? 'border-emerald-400' : 'border-slate-800'} rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div><div class="text-xs font-black text-white">${w.name}</div><div class="text-[11px] text-slate-400">${ammoInfo}</div></div>
+                <button data-weq="${id}" class="px-3 py-1.5 rounded-lg text-xs font-bold ${active ? 'bg-slate-700 text-amber-300' : 'bg-emerald-600 text-white'}">${active ? '卸下' : '裝備'}</button>
+            </div>`;
+        }).join('');
+        wList.querySelectorAll('[data-weq]').forEach(btn => {
+            btn.onclick = () => {
+                const id = btn.dataset.weq;
+                equipWeapon(player.currentWeaponId === id ? 'fists' : id);
+                renderBackpackUI();
+            };
+        });
+
+        const iList = document.getElementById('backpack-items-list');
+        const entries = Object.entries(player.inventory).filter(([, qty]) => qty > 0);
+        iList.innerHTML = entries.length ? entries.map(([k, qty]) => {
+            const def = ITEM_DEFS[k];
+            if (!def) return '';
+            return `<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div><div class="text-xs font-black text-white">${def.icon} ${def.name} ×${qty}</div><div class="text-[10px] text-slate-400">${def.desc}</div></div>
+                <div class="flex gap-1.5">
+                    ${def.usable ? `<button data-iuse="${k}" class="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-xs font-bold">使用</button>` : ''}
+                    <button data-idrop="${k}" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 text-xs">丟棄</button>
+                </div>
+            </div>`;
+        }).join('') : '<div class="col-span-2 text-center text-xs text-slate-500 py-4">背包目前空空如也</div>';
+
+        iList.querySelectorAll('[data-iuse]').forEach(b => b.onclick = () => useInventoryItem(b.dataset.iuse));
+        iList.querySelectorAll('[data-idrop]').forEach(b => b.onclick = () => {
+            const k = b.dataset.idrop;
+            if ((player.inventory[k] || 0) <= 0) return;
+            player.inventory[k]--;
+            spawnLootDrop(player.x + Math.sin(player.yaw) * 1.4, player.z + Math.cos(player.yaw) * 1.4, k, 1, 2.5);
+            showToast(`📦 已將 ${ITEM_DEFS[k].name} 丟棄至地面`);
+            renderBackpackUI();
+            updateHUD(false);
+        });
+    }
+
+    function useInventoryItem(k) {
+        if ((player.inventory[k] || 0) <= 0) return;
+        if (k === 'medkit') { player.hp = Math.min(GAME_CONFIG.PLAYER.MAX_HP, player.hp + 65); player.poisonTimer = 0; }
+        else if (k === 'bandage') { player.hp = Math.min(GAME_CONFIG.PLAYER.MAX_HP, player.hp + 25); player.poisonTimer = 0; }
+        else if (k === 'armor_vest') { player.armor = Math.min(GAME_CONFIG.PLAYER.MAX_ARMOR, player.armor + 50); }
+        else if (k === 'ration') { player.hunger = Math.min(100, player.hunger + 45); player.stamina = Math.min(100, player.stamina + 20); }
+        else if (k === 'beef_can') { player.hunger = Math.min(100, player.hunger + 70); player.hp = Math.min(GAME_CONFIG.PLAYER.MAX_HP, player.hp + 15); }
+        else if (k === 'water') { player.thirst = Math.min(100, player.thirst + 50); player.stamina = Math.min(100, player.stamina + 15); }
+        else if (k === 'energy_drink') { player.thirst = Math.min(100, player.thirst + 35); player.speedBuffTimer = 20; }
+        else if (k === 'ammo_pack') {
+            const w = getCurrentWeapon();
+            if (w.magSize <= 0) { showToast('請先裝備槍械再開啟彈藥箱！'); return; }
+            player.reserveAmmo[w.id] = Math.min(w.reserveMax, (player.reserveAmmo[w.id] || 0) + w.magSize * 2);
+        } else return;
+
+        player.inventory[k]--;
+        playPickupSound();
+        showToast(`✅ 已使用 ${ITEM_DEFS[k].name}`);
+        renderBackpackUI();
+        updateHUD(false);
+    }
+
+    // 隨機產生 3 件黑市限時 7 折特惠商品
+    function refreshShopDeals() {
+        const pool = ['medkit', 'armor_vest', 'beef_can', 'energy_drink', 'grenade', 'ammo_pack', 'ration', 'water'];
+        shopDeals = [];
+        for (let i = 0; i < 3; i++) {
+            const k = pool[Math.floor(Math.random() * pool.length)];
+            shopDeals.push({ key: k, price: Math.max(10, Math.round(ITEM_DEFS[k].price * 0.7)), stock: 2 });
+        }
+        shopDealTimer = GAME_CONFIG.LOOT.DEAL_REFRESH_SEC;
+    }
+
+    // 渲染黑市商店彈窗（限時特惠 + 武器購買 + 補給購買 + 戰利品與二手武器變賣）
+    function renderShopUI() {
+        document.getElementById('shop-money-display').textContent = player.money;
+        const dealsEl = document.getElementById('shop-deals-list');
+        dealsEl.innerHTML = shopDeals.map((d, idx) => {
+            const def = ITEM_DEFS[d.key];
+            return `<div class="bg-slate-950/90 border border-amber-500/40 rounded-xl p-2 flex flex-col justify-between gap-1.5">
+                <div class="text-xs font-black text-amber-200">${def.icon} ${def.name} <span class="text-[10px] text-slate-400">(餘${d.stock})</span></div>
+                <button data-buydeal="${idx}" ${d.stock <= 0 ? 'disabled' : ''} class="w-full py-1 rounded-lg bg-amber-500 disabled:bg-slate-700 text-slate-950 font-black text-xs">$${d.price} 搶購</button>
+            </div>`;
+        }).join('');
+        dealsEl.querySelectorAll('[data-buydeal]').forEach(b => b.onclick = () => {
+            const d = shopDeals[Number(b.dataset.buydeal)];
+            if (!d || d.stock <= 0 || player.money < d.price) { showToast('❌ 現金不足或已售罄！'); return; }
+            player.money -= d.price; d.stock--;
+            player.inventory[d.key] = (player.inventory[d.key] || 0) + 1;
+            playPickupSound(); renderShopUI(); updateHUD(false);
+        });
+
+        const wEl = document.getElementById('shop-weapons-list');
+        wEl.innerHTML = WEAPONS.filter(w => w.price > 0).map(w => {
+            const owned = player.ownedWeapons.includes(w.id);
+            return `<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div><div class="text-xs font-black text-white">${w.name}</div><div class="text-[10px] text-slate-400">傷害 ${w.damage} | 彈匣 ${w.magSize}</div></div>
+                <button data-buyw="${w.id}" ${owned ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-black ${owned ? 'bg-slate-800 text-emerald-400' : 'bg-sky-500 text-slate-950'}">${owned ? '已擁有' : '$' + w.price}</button>
+            </div>`;
+        }).join('');
+        wEl.querySelectorAll('[data-buyw]').forEach(b => b.onclick = () => {
+            const w = WEAPONS.find(x => x.id === b.dataset.buyw);
+            if (!w || player.ownedWeapons.includes(w.id) || player.money < w.price) { showToast('❌ 現金不足！'); return; }
+            player.money -= w.price;
+            player.ownedWeapons.push(w.id);
+            player.magAmmo[w.id] = w.magSize;
+            player.reserveAmmo[w.id] = w.magSize * 3;
+            equipWeapon(w.id);
+            playPickupSound(); renderShopUI(); saveGameProgress(true);
+        });
+
+        const sEl = document.getElementById('shop-supplies-list');
+        const buyable = ['ammo_pack', 'medkit', 'bandage', 'armor_vest', 'ration', 'beef_can', 'water', 'energy_drink', 'grenade'];
+        sEl.innerHTML = buyable.map(k => {
+            const def = ITEM_DEFS[k];
+            return `<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div><div class="text-xs font-black text-white">${def.icon} ${def.name}</div><div class="text-[10px] text-slate-400">${def.desc}</div></div>
+                <button data-buys="${k}" class="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-black">$${def.price}</button>
+            </div>`;
+        }).join('');
+        sEl.querySelectorAll('[data-buys]').forEach(b => b.onclick = () => {
+            const k = b.dataset.buys, def = ITEM_DEFS[k];
+            if (player.money < def.price) { showToast('❌ 現金不足！'); return; }
+            player.money -= def.price;
+            if (k === 'ammo_pack') {
+                const w = getCurrentWeapon();
+                if (w.magSize > 0) player.reserveAmmo[w.id] = Math.min(w.reserveMax, (player.reserveAmmo[w.id] || 0) + w.magSize * 2);
+                else player.inventory.ammo_pack = (player.inventory.ammo_pack || 0) + 1;
+            } else {
+                player.inventory[k] = (player.inventory[k] || 0) + 1;
+            }
+            playPickupSound(); renderShopUI(); updateHUD(false);
+        });
+
+        // 變賣戰利品與二手武器
+        const sellEl = document.getElementById('shop-sell-list');
+        const sellRows = [];
+        ['tissue', 'abyss_core'].forEach(k => {
+            const qty = player.inventory[k] || 0;
+            if (qty > 0) {
+                const def = ITEM_DEFS[k];
+                sellRows.push(`<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                    <div class="text-xs font-bold">${def.icon} ${def.name} ×${qty}</div>
+                    <button data-selli="${k}" class="px-3 py-1 rounded-lg bg-rose-500 text-white text-xs font-bold">全部賣出 +$${qty * def.sellPrice}</button>
+                </div>`);
+            }
+        });
+        player.ownedWeapons.filter(id => id !== 'knife' && id !== 'pistol').forEach(id => {
+            const w = WEAPONS.find(x => x.id === id);
+            const refund = Math.round(w.price * 0.6);
+            sellRows.push(`<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                <div class="text-xs font-bold">🔫 ${w.name}（二手回收）</div>
+                <button data-sellw="${id}" class="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold">出售 +$${refund}</button>
+            </div>`);
+        });
+        sellEl.innerHTML = sellRows.length ? sellRows.join('') : '<div class="col-span-2 text-xs text-slate-500 text-center py-2">目前沒有可出售的戰利品或武器</div>';
+        sellEl.querySelectorAll('[data-selli]').forEach(b => b.onclick = () => {
+            const k = b.dataset.selli, qty = player.inventory[k] || 0;
+            player.money += qty * ITEM_DEFS[k].sellPrice;
+            player.inventory[k] = 0;
+            playPickupSound(); renderShopUI(); updateHUD(false);
+        });
+        sellEl.querySelectorAll('[data-sellw]').forEach(b => b.onclick = () => {
+            const id = b.dataset.sellw, w = WEAPONS.find(x => x.id === id);
+            player.money += Math.round(w.price * 0.6);
+            player.ownedWeapons = player.ownedWeapons.filter(x => x !== id);
+            if (player.currentWeaponId === id) equipWeapon('pistol');
+            playPickupSound(); renderShopUI(); updateHUD(false);
+        });
+    }
+
+    // 響應式雷達小地圖與 3D 畫布縮放
+    function applyResponsiveScaling() {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        if (renderer && camera) {
+            camera.aspect = vw / vh;
+            camera.updateProjectionMatrix();
+            renderer.setSize(vw, vh);
+        }
+        const mmSize = controlMode === 'mobile'
+            ? Math.round(Math.max(76, Math.min(118, vw < vh ? vw * 0.22 : vh * 0.26)))
+            : 112;
+        dom.minimapContainer.style.width = mmSize + 'px';
+        dom.minimapContainer.style.height = mmSize + 'px';
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        dom.minimapCanvas.width = Math.round(mmSize * dpr);
+        dom.minimapCanvas.height = Math.round(mmSize * dpr);
+        dom.statsPanel.style.minWidth = (vw < 460 ? 142 : 168) + 'px';
+        if (activeModal === 'map-modal') renderWorldMap();
+    }
+
+    // 手機進入遊戲自動切換全螢幕並嘗試鎖定橫向
+    function enterMobileFullscreen() {
+        const el = document.documentElement;
+        const req = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+        if (req && !document.fullscreenElement) {
+            try {
+                const p = req.call(el, { navigationUI: 'hide' });
+                if (p && typeof p.catch === 'function') p.catch(() => {});
+            } catch (_) {}
+        }
+        if (screen.orientation && screen.orientation.lock) {
+            screen.orientation.lock('landscape').catch(() => {});
+        }
+        setTimeout(applyResponsiveScaling, 250);
+    }
+
+    // 安全的電腦指標鎖定（避免 ESC 退出後 1.35 秒內重鎖報錯）
+    function requestPointerLockSafely() {
+        if (controlMode !== 'pc' || isPaused) return;
+        if (performance.now() - lastPointerLockExitTime < 1350) return;
+        try {
+            const p = dom.canvas.requestPointerLock && dom.canvas.requestPointerLock();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
+    }
+
+    // 更新模式切換後的 UI（手機雙區觸控層 vs 電腦鍵鼠指南）
+    function setControlMode(mode) {
+        controlMode = mode;
+        const isMob = mode === 'mobile';
+        dom.mobileControls.style.display = (isGameRunning && isMob) ? 'block' : 'none';
+        document.getElementById('btn-mode-mobile').className = isMob
+            ? 'py-2.5 px-3 rounded-xl border-2 border-emerald-500 bg-emerald-500/20 text-emerald-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition'
+            : 'py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition';
+        document.getElementById('btn-mode-pc').className = !isMob
+            ? 'py-2.5 px-3 rounded-xl border-2 border-emerald-500 bg-emerald-500/20 text-emerald-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition'
+            : 'py-2.5 px-3 rounded-xl border border-slate-700 bg-slate-800/60 text-slate-300 font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition';
+        updatePauseGuideMode();
+        applyResponsiveScaling();
+    }
+
+    function updatePauseGuideMode() {
+        const isMob = controlMode === 'mobile';
+        document.getElementById('pause-mode-badge').textContent = isMob ? '📱 手機雙區觸控' : '💻 電腦鍵鼠模式';
+        document.getElementById('guide-pc-content').style.display = isMob ? 'none' : 'grid';
+        document.getElementById('guide-mobile-content').style.display = isMob ? 'block' : 'none';
+    }
+
+    // 觸控防延遲快速點擊綁定（支援多指同時按住搖桿時即時點擊按鈕）
+    function bindFastTap(el, handler) {
+        if (!el) return;
+        let touched = false;
+        el.addEventListener('touchend', e => {
+            e.preventDefault(); e.stopPropagation();
+            touched = true;
+            handler();
+            setTimeout(() => { touched = false; }, 300);
+        }, { passive: false });
+        el.addEventListener('click', e => {
+            if (touched) return;
+            e.stopPropagation();
+            handler();
+        });
+    }
+
+    // 執行當前畫面下方的情境互動（商店 / 傳送進 Boss 領域 / 離開 Boss 領域 / 喝湖水）
+    let currentInteractAction = null;
+    function triggerContextInteract() {
+        if (!currentInteractAction) return;
+        if (currentInteractAction.type === 'shop') {
+            document.getElementById('shop-modal-title').textContent = `🏪 ${currentInteractAction.shop.name}`;
+            openModal('shop-modal');
+        } else if (currentInteractAction.type === 'enter_boss') {
+            player.inBossRealm = true;
+            player.x = GAME_CONFIG.BOSS_ARENA.x;
+            player.z = GAME_CONFIG.BOSS_ARENA.z + 20;
+            player.y = 1.8;
+            player.yaw = 0; // 面向競技場中央的 Boss
+            // 清除主世界殘留普通喪屍確保 Boss 戰純粹
+            while (zombies.length) { scene.remove(zombies.pop().mesh); }
+            playBossRoar();
+            showToast('🌀 已傳送至地圖外「深淵暴君領域」！擊敗暴君解除封印！', 3800);
+            updateHUD(true);
+        } else if (currentInteractAction.type === 'exit_boss') {
+            if (bossState.alive) {
+                showToast('🔒 領域封印中！必須先擊敗深淵暴君才能離開！', 2600);
+                return;
+            }
+            player.inBossRealm = false;
+            player.x = GAME_CONFIG.PORTAL_POS.x - 10;
+            player.z = GAME_CONFIG.PORTAL_POS.z + 10;
+            player.y = getTerrainHeight(player.x, player.z) + 1.5;
+            spawnInitialZombies(GAME_CONFIG.ENEMIES.MIN_ZOMBIES); // ★ 新增：返回主世界立即補怪
+            playPickupSound();
+            showToast('✨ 已安全返回主世界東北祭壇！', 2600);
+            updateHUD(true);
+        } else if (currentInteractAction.type === 'drink_lake') {
+            player.thirst = Math.min(100, player.thirst + 35);
+            playPickupSound();
+            showToast('💧 飲用了清涼的月光湖水（飲水 +35%）');
+            updateHUD(false);
+        }
+    }
+
+    // 開始新遊戲或繼續存檔
+    function startGame(isContinue) {
+        ensureAudio();
+        // ★ 新增：先清空上一局殘留的普通喪屍
+        while (zombies.length) { scene.remove(zombies.pop().mesh); }
+
+        if (isContinue && loadGameProgress()) {
+            showToast('💾 已載入上次生存進度！');
+        } else {
+            player.x = GAME_CONFIG.PLAYER.SPAWN_X;
+            player.z = GAME_CONFIG.PLAYER.SPAWN_Z;
+            player.y = getTerrainHeight(player.x, player.z) + 1.5;
+            player.yaw = Math.PI; player.pitch = 0;
+            player.hp = GAME_CONFIG.PLAYER.MAX_HP;
+            player.armor = GAME_CONFIG.PLAYER.START_ARMOR;
+            player.stamina = 100; player.hunger = 100; player.thirst = 100;
+            player.money = GAME_CONFIG.PLAYER.START_MONEY;
+            player.kills = 0; player.headshots = 0;
+            player.ownedWeapons = ['knife', 'pistol'];
+            player.currentWeaponId = 'pistol';
+            player.inventory = { medkit: 1, bandage: 2, ration: 2, water: 2, grenade: 2, tissue: 0, abyss_core: 0 };
+            player.inBossRealm = false;
+            player.discovered = {};
+            fogGrid.fill(0);
+            initWeaponAmmo();
+            bossState.alive = true; bossState.hp = bossState.maxHp; bossState.respawnTimer = 0;
+            if (bossState.mesh) bossState.mesh.visible = true;
+            if (returnPortalMat) returnPortalMat.color.setHex(0xef4444);
+        }
+        isGameRunning = true;
+        isPaused = false;
+        dom.hudLayer.style.display = 'block';
+        dom.mobileControls.style.display = controlMode === 'mobile' ? 'block' : 'none';
+        buildFirstPersonWeapon();
+        closeAllModals(true);
+        if (controlMode === 'mobile') enterMobileFullscreen();
+
+        // ★ 新增：只要不在 Boss 領域，進遊戲立刻補足至少 20 隻喪屍
+        if (!player.inBossRealm) {
+            spawnInitialZombies(GAME_CONFIG.ENEMIES.INITIAL_ZOMBIES);
+        }
+
+        updateFogOfWar();
+        updateHUD(true);
+    }
+
+
+    // 綁定所有 UI 按鈕、鍵鼠操作（使用物理鍵碼 e.code 相容中文輸入法）與手機多點觸控
+    function bindAllUIAndControls() {
+        document.getElementById('btn-mode-mobile').onclick = () => setControlMode('mobile');
+        document.getElementById('btn-mode-pc').onclick = () => setControlMode('pc');
+        document.getElementById('btn-start-new').onclick = () => startGame(false);
+        document.getElementById('btn-start-continue').onclick = () => startGame(true);
+
+        // HUD 右上與互動按鈕
+        bindFastTap(document.getElementById('btn-hud-flashlight'), () => {
+            player.flashlightOn = !player.flashlightOn;
+            flashlight.intensity = player.flashlightOn ? 2.3 : 0;
+            showToast(player.flashlightOn ? '🔦 戰術手電筒：開啟' : '🔦 戰術手電筒：關閉', 1100);
+        });
+        bindFastTap(document.getElementById('btn-hud-map'), () => activeModal === 'map-modal' ? closeAllModals(true) : openModal('map-modal'));
+        bindFastTap(document.getElementById('btn-hud-backpack'), () => activeModal === 'backpack-modal' ? closeAllModals(true) : openModal('backpack-modal'));
+        bindFastTap(document.getElementById('btn-hud-pause'), () => activeModal === 'pause-screen' ? closeAllModals(true) : openModal('pause-screen'));
+        bindFastTap(document.getElementById('btn-prev-weapon'), () => cycleWeapon(-1));
+        bindFastTap(document.getElementById('btn-next-weapon'), () => cycleWeapon(1));
+        bindFastTap(document.getElementById('btn-open-shop'), triggerContextInteract);
+        bindFastTap(dom.btnUnscope, () => setSniperScope(false));
+
+        // 彈窗關閉與暫停設定按鈕
+        document.getElementById('btn-close-backpack').onclick = () => closeAllModals(true);
+        document.getElementById('btn-close-shop').onclick = () => closeAllModals(true);
+        document.getElementById('btn-close-map').onclick = () => closeAllModals(true);
+        document.getElementById('btn-resume-game').onclick = () => closeAllModals(true);
+        document.getElementById('btn-manual-save').onclick = () => saveGameProgress(false);
+        document.getElementById('btn-quit-menu').onclick = () => {
+            saveGameProgress(true);
+            isGameRunning = false;
+            dom.hudLayer.style.display = 'none';
+            dom.mobileControls.style.display = 'none';
+            openModal('start-screen');
+            document.getElementById('btn-start-continue').style.display = 'block';
+        };
+        document.getElementById('btn-refresh-deals').onclick = () => {
+            if (player.money < 30) { showToast('❌ 需要 $30 才能手動刷新！'); return; }
+            player.money -= 30;
+            refreshShopDeals();
+            renderShopUI();
+            updateHUD(false);
+        };
+        document.getElementById('btn-toggle-controls-guide').onclick = () => {
+            const target = document.getElementById(controlMode === 'mobile' ? 'guide-mobile-content' : 'guide-pc-content');
+            target.style.display = target.style.display === 'none' ? (controlMode === 'mobile' ? 'block' : 'grid') : 'none';
+        };
+        document.getElementById('input-sensitivity').oninput = e => {
+            lookSensitivity = parseFloat(e.target.value);
+            document.getElementById('sens-value-label').textContent = lookSensitivity.toFixed(1) + 'x';
+        };
+        document.getElementById('btn-pause-switch-mode').onclick = () => setControlMode(controlMode === 'mobile' ? 'pc' : 'mobile');
+        document.getElementById('btn-pause-quality').onclick = () => {
+            const order = ['low', 'medium', 'high'];
+            qualityLevel = order[(order.indexOf(qualityLevel) + 1) % order.length];
+            applyQualitySettings();
+        };
+        document.getElementById('btn-pause-fullscreen').onclick = () => {
+            if (!document.fullscreenElement) enterMobileFullscreen();
+            else document.exitFullscreen && document.exitFullscreen().catch(() => {});
+        };
+        document.getElementById('btn-pause-mute').onclick = e => {
+            isMuted = !isMuted;
+            if (rainGainNode) rainGainNode.gain.value = isMuted ? 0 : 0.045;
+            e.target.textContent = isMuted ? '🔇 已靜音' : '🔊 音效開';
+        };
+
+        // 死亡結算按鈕
+        document.getElementById('btn-respawn').onclick = () => {
+            player.inBossRealm = false;
+            player.x = GAME_CONFIG.PLAYER.SPAWN_X;
+            player.z = GAME_CONFIG.PLAYER.SPAWN_Z;
+            player.y = getTerrainHeight(player.x, player.z) + 1.5;
+            player.hp = GAME_CONFIG.PLAYER.MAX_HP;
+            player.armor = Math.max(player.armor, 40);
+            player.hunger = Math.max(player.hunger, 60);
+            player.thirst = Math.max(player.thirst, 60);
+            player.poisonTimer = 0;
+            closeAllModals(true);
+            player.poisonTimer = 0;
+            if (zombies.length < GAME_CONFIG.ENEMIES.MIN_ZOMBIES) {
+                spawnInitialZombies(GAME_CONFIG.ENEMIES.MIN_ZOMBIES); // ★ 新增：確保重生後有怪可打
+            }
+            closeAllModals(true);
+            if (controlMode === 'mobile') enterMobileFullscreen();
+            showToast('🏥 已於中央安全區結界內重生！');
+            updateHUD(true);
+        };
+        document.getElementById('btn-go-menu').onclick = () => document.getElementById('btn-quit-menu').click();
+
+        // 電腦鍵盤事件（採用 e.code 物理鍵碼，開中文輸入法照樣 100% 靈敏）
+        window.addEventListener('keydown', e => {
+            if (!isGameRunning) return;
+            input.keys[e.code] = true;
+            if (e.code === 'Escape' || e.code === 'KeyP') {
+                e.preventDefault();
+                activeModal ? closeAllModals(true) : openModal('pause-screen');
+            } else if (e.code === 'KeyM') {
+                activeModal === 'map-modal' ? closeAllModals(true) : openModal('map-modal');
+            } else if (e.code === 'KeyB' || e.code === 'KeyI') {
+                activeModal === 'backpack-modal' ? closeAllModals(true) : openModal('backpack-modal');
+            } else if (!isPaused) {
+                if (e.code === 'KeyR') startReload();
+                else if (e.code === 'KeyG') throwGrenade();
+                else if (e.code === 'KeyE') triggerContextInteract();
+                else if (e.code === 'KeyF') {
+                    player.flashlightOn = !player.flashlightOn;
+                    flashlight.intensity = player.flashlightOn ? 2.3 : 0;
+                } else if (e.code === 'Space' && player.onGround) {
+                    player.vy = GAME_CONFIG.PLAYER.JUMP_FORCE;
+                    player.onGround = false;
+                } else if (e.code.startsWith('Digit')) {
+                    const num = e.code.replace('Digit', '');
+                    const w = WEAPONS.find(x => x.key === num);
+                    if (w && player.ownedWeapons.includes(w.id)) equipWeapon(w.id);
+                }
+            }
+        });
+        window.addEventListener('keyup', e => { input.keys[e.code] = false; });
+
+        // 電腦滑鼠事件（左鍵開火、右鍵開鏡、滾輪切槍、PointerLock 360° 轉向）
+        dom.canvas.addEventListener('mousedown', e => {
+            if (!isGameRunning || isPaused || controlMode !== 'pc') return;
+            ensureAudio();
+            if (document.pointerLockElement !== dom.canvas) requestPointerLockSafely();
+            if (e.button === 0) input.firing = true;
+            if (e.button === 2) setSniperScope(!player.isScoped);
+        });
+        window.addEventListener('mouseup', e => { if (e.button === 0) input.firing = false; });
+        window.addEventListener('contextmenu', e => e.preventDefault());
+        window.addEventListener('wheel', e => { if (!isPaused && controlMode === 'pc') cycleWeapon(e.deltaY > 0 ? 1 : -1); }, { passive: true });
+        document.addEventListener('mousemove', e => {
+            if (!isGameRunning || isPaused || document.pointerLockElement !== dom.canvas) return;
+            const mult = (player.isScoped ? 0.0009 : 0.0022) * lookSensitivity;
+            player.yaw -= e.movementX * mult;
+            player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - e.movementY * mult));
+        });
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement !== dom.canvas) {
+                lastPointerLockExitTime = performance.now();
+                input.firing = false;
+            }
+        });
+
+        // 手機左半螢幕浮動搖桿（獨立追蹤 moveTouchId）
+        const moveZone = document.getElementById('touch-move-zone');
+        const joyBase = document.getElementById('joystick-base');
+        const joyKnob = document.getElementById('joystick-knob');
+        moveZone.addEventListener('touchstart', e => {
+            if (input.moveTouchId !== null) return;
+            const t = e.changedTouches[0];
+            input.moveTouchId = t.identifier;
+            input.joyOriginX = t.clientX; input.joyOriginY = t.clientY;
+            joyBase.style.left = (t.clientX - 64) + 'px';
+            joyBase.style.top = (t.clientY - 64) + 'px';
+            joyBase.style.bottom = 'auto';
+        }, { passive: true });
+        moveZone.addEventListener('touchmove', e => {
+            for (const t of e.changedTouches) {
+                if (t.identifier !== input.moveTouchId) continue;
+                const dx = t.clientX - input.joyOriginX, dy = t.clientY - input.joyOriginY;
+                const maxR = 46, dist = Math.hypot(dx, dy);
+                const clamp = Math.min(maxR, dist);
+                const nx = dist ? (dx / dist) * clamp : 0, ny = dist ? (dy / dist) * clamp : 0;
+                joyKnob.style.transform = `translate(calc(-50% + ${nx}px), calc(-50% + ${ny}px))`;
+                input.moveX = nx / maxR;
+                input.moveY = ny / maxR;
+            }
+        }, { passive: true });
+        const resetJoystick = e => {
+            for (const t of e.changedTouches) {
+                if (t.identifier !== input.moveTouchId) continue;
+                input.moveTouchId = null; input.moveX = 0; input.moveY = 0;
+                joyKnob.style.transform = 'translate(-50%, -50%)';
+            }
+        };
+        moveZone.addEventListener('touchend', resetJoystick);
+        moveZone.addEventListener('touchcancel', resetJoystick);
+
+        // 手機右半螢幕視角旋轉區（獨立追蹤 lookTouchId）
+        const lookZone = document.getElementById('touch-look-zone');
+        lookZone.addEventListener('touchstart', e => {
+            if (input.lookTouchId !== null) return;
+            const t = e.changedTouches[0];
+            input.lookTouchId = t.identifier;
+            input.lastLookX = t.clientX; input.lastLookY = t.clientY;
+        }, { passive: true });
+        lookZone.addEventListener('touchmove', e => {
+            for (const t of e.changedTouches) {
+                if (t.identifier !== input.lookTouchId) continue;
+                const mult = (player.isScoped ? 0.0022 : 0.0052) * lookSensitivity;
+                player.yaw -= (t.clientX - input.lastLookX) * mult;
+                player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - (t.clientY - input.lastLookY) * mult));
+                input.lastLookX = t.clientX; input.lastLookY = t.clientY;
+            }
+        }, { passive: true });
+        const resetLook = e => { for (const t of e.changedTouches) if (t.identifier === input.lookTouchId) input.lookTouchId = null; };
+        lookZone.addEventListener('touchend', resetLook);
+        lookZone.addEventListener('touchcancel', resetLook);
+
+        // 手機開火鈕（支援按住開火時同步拖曳瞄準目標）
+        const btnFire = document.getElementById('btn-mobile-fire');
+        btnFire.addEventListener('touchstart', e => {
+            e.preventDefault(); e.stopPropagation();
+            const t = e.changedTouches[0];
+            input.fireTouchId = t.identifier;
+            input.firing = true;
+            input.lastFireX = t.clientX; input.lastFireY = t.clientY;
+        }, { passive: false });
+        btnFire.addEventListener('touchmove', e => {
+            for (const t of e.changedTouches) {
+                if (t.identifier !== input.fireTouchId) continue;
+                const mult = (player.isScoped ? 0.0020 : 0.0044) * lookSensitivity;
+                player.yaw -= (t.clientX - input.lastFireX) * mult;
+                player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - (t.clientY - input.lastFireY) * mult));
+                input.lastFireX = t.clientX; input.lastFireY = t.clientY;
+            }
+        }, { passive: true });
+        const endFire = e => { for (const t of e.changedTouches) if (t.identifier === input.fireTouchId) { input.fireTouchId = null; input.firing = false; } };
+        btnFire.addEventListener('touchend', endFire);
+        btnFire.addEventListener('touchcancel', endFire);
+
+        bindFastTap(document.getElementById('btn-mobile-jump'), () => { if (player.onGround) { player.vy = GAME_CONFIG.PLAYER.JUMP_FORCE; player.onGround = false; } });
+        bindFastTap(document.getElementById('btn-mobile-reload'), startReload);
+        bindFastTap(document.getElementById('btn-mobile-grenade'), throwGrenade);
+        bindFastTap(dom.btnMobileAim, () => setSniperScope(!player.isScoped));
+        bindFastTap(document.getElementById('btn-mobile-sprint'), () => {
+            input.sprintToggle = !input.sprintToggle;
+            showToast(input.sprintToggle ? '⚡ 自動衝刺：開啟' : '⚡ 自動衝刺：關閉', 900);
+        });
+
+        window.addEventListener('resize', applyResponsiveScaling);
+        document.addEventListener('fullscreenchange', () => setTimeout(applyResponsiveScaling, 150));
+    }
+
+    /* =========================================================================
+       [區塊 11] 核心物理模擬與遊戲主渲染迴圈 (animate)
+       ========================================================================= */
+    let lastTime = performance.now();
+    let spawnTimer = 0, hudTimer = 0, autoSaveTimer = 0, fpsFrames = 0, fpsClock = 0;
+
+    function updateSimulation(dt, nowMs) {
+        // 1. 檢查換彈完成
+        if (player.isReloading && nowMs >= player.reloadEndTime) {
+            const w = getCurrentWeapon();
+            const need = w.magSize - (player.magAmmo[w.id] || 0);
+            const take = Math.min(need, player.reserveAmmo[w.id] || 0);
+            player.magAmmo[w.id] += take;
+            player.reserveAmmo[w.id] -= take;
+            player.isReloading = false;
+            updateHUD(false);
+        }
+
+        // 2. 計算移動輸入與衝刺狀態
+        let forward = 0, strafe = 0;
+        if (input.keys['KeyW'] || input.keys['ArrowUp']) forward += 1;
+        if (input.keys['KeyS'] || input.keys['ArrowDown']) forward -= 1;
+        if (input.keys['KeyD'] || input.keys['ArrowRight']) strafe += 1;
+        if (input.keys['KeyA'] || input.keys['ArrowLeft']) strafe -= 1;
+        forward -= input.moveY;
+        strafe += input.moveX;
+        const mag = Math.hypot(forward, strafe);
+        if (mag > 1) { forward /= mag; strafe /= mag; }
+
+        const wantsSprint = (input.keys['ShiftLeft'] || input.keys['ShiftRight'] || input.sprintToggle || Math.hypot(input.moveX, input.moveY) > 0.88) && mag > 0.15;
+        const isSprinting = wantsSprint && player.stamina > 2 && !player.isScoped;
+        const biome = getBiomeInfo(player.x, player.z);
+        const speedBuff = player.speedBuffTimer > 0 ? 1.28 : 1.0;
+        const moveSpeed = (isSprinting ? GAME_CONFIG.PLAYER.SPRINT_SPEED : GAME_CONFIG.PLAYER.WALK_SPEED) * biome.speedMult * speedBuff;
+
+        // 體力、飽食與飲水自然消耗及回血
+        if (isSprinting) player.stamina = Math.max(0, player.stamina - GAME_CONFIG.SURVIVAL.STAMINA_DRAIN_PER_SEC * dt);
+        else {
+            const regenMult = (player.hunger < 20 || player.thirst < 20) ? 0.45 : 1.0;
+            player.stamina = Math.min(100, player.stamina + GAME_CONFIG.SURVIVAL.STAMINA_REGEN_PER_SEC * regenMult * dt);
+        }
+
+        const decayMult = isSprinting ? GAME_CONFIG.SURVIVAL.SPRINT_DECAY_MULT : 1.0;
+        const desertMult = biome.id === 'desert' ? GAME_CONFIG.SURVIVAL.DESERT_THIRST_MULT : 1.0;
+        player.hunger = Math.max(0, player.hunger - GAME_CONFIG.SURVIVAL.HUNGER_DECAY_PER_SEC * decayMult * dt);
+        player.thirst = Math.max(0, player.thirst - GAME_CONFIG.SURVIVAL.THIRST_DECAY_PER_SEC * decayMult * desertMult * dt);
+
+        const inSafe = !!getSafezoneAt(player.x, player.z);
+        if (player.hunger >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD && player.thirst >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD && player.hp < GAME_CONFIG.PLAYER.MAX_HP) {
+            player.hp = Math.min(GAME_CONFIG.PLAYER.MAX_HP, player.hp + GAME_CONFIG.SURVIVAL.WELL_FED_HEAL_PER_SEC * dt);
+        }
+        if ((player.hunger <= 0 || player.thirst <= 0) && !inSafe) {
+            damagePlayer(GAME_CONFIG.SURVIVAL.STARVE_DMG_PER_SEC * dt, true);
+        }
+        if (player.poisonTimer > 0) {
+            player.poisonTimer = Math.max(0, player.poisonTimer - dt);
+            dom.poisonVig.style.opacity = '0.75';
+            damagePlayer(GAME_CONFIG.SURVIVAL.POISON_DMG_PER_SEC * dt, true);
+        } else {
+            dom.poisonVig.style.opacity = '0';
+        }
+        if (player.speedBuffTimer > 0) player.speedBuffTimer = Math.max(0, player.speedBuffTimer - dt);
+
+        // 3. 玩家位移、重力與空間碰撞（含火箭跳水平慣性衰減）
+        const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
+        const wishX = (-sinY * forward + cosY * strafe) * moveSpeed;
+        const wishZ = (-cosY * forward - sinY * strafe) * moveSpeed;
+        player.vx *= Math.pow(0.08, dt);
+        player.vz *= Math.pow(0.08, dt);
+        player.x += (wishX + player.vx) * dt;
+        player.z += (wishZ + player.vz) * dt;
+
+        // 邊界限制：主世界 640×640，Boss 領域鎖定在競技場圓圈內
+        if (player.inBossRealm) {
+            const ba = GAME_CONFIG.BOSS_ARENA;
+            const dx = player.x - ba.x, dz = player.z - ba.z;
+            const d = Math.hypot(dx, dz);
+            if (d > ba.radius - 1.5) {
+                player.x = ba.x + (dx / d) * (ba.radius - 1.5);
+                player.z = ba.z + (dz / d) * (ba.radius - 1.5);
+            }
+        } else {
+            const limit = GAME_CONFIG.WORLD_HALF - 4;
+            player.x = Math.max(-limit, Math.min(limit, player.x));
+            player.z = Math.max(-limit, Math.min(limit, player.z));
+        }
+
+        resolveHorizontalCollisions(player, GAME_CONFIG.PLAYER.RADIUS, player.y);
+
+        // 垂直重力與著地判定
+        player.vy -= GAME_CONFIG.PLAYER.GRAVITY * dt;
+        player.y += player.vy * dt;
+        const groundY = getTerrainHeight(player.x, player.z);
+        if (player.y <= groundY) {
+            player.y = groundY;
+            player.vy = 0;
+            player.onGround = true;
+        }
+
+        // 更新第一人稱鏡頭與手臂晃動／後座力
+        camera.position.set(player.x, player.y + GAME_CONFIG.PLAYER.EYE_HEIGHT, player.z);
+        camera.rotation.set(player.pitch, player.yaw, 0);
+        if (weaponGroup) {
+            weaponBob += mag > 0.1 && player.onGround ? dt * (isSprinting ? 12 : 8) : 0;
+            weaponRecoil = Math.max(0, weaponRecoil - dt * 1.4);
+            weaponGroup.position.set(Math.cos(weaponBob) * 0.012, Math.abs(Math.sin(weaponBob)) * -0.015, weaponRecoil);
+        }
+
+        if (input.firing) tryFireWeapon(nowMs);
+
+        // 4. 檢查情境互動（商店 / 東北祭壇 / Boss 返程門 / 月光湖水）與首次地標探索獎勵
+        currentInteractAction = null;
+        if (!player.inBossRealm) {
+            for (const sz of SAFEZONES) {
+                if (Math.hypot(player.x - sz.shopX, player.z - sz.shopZ) < 6.5) {
+                    currentInteractAction = { type: 'shop', shop: sz, icon: '🏪', label: `開啟 ${sz.name} [E]` };
+                    break;
+                }
+            }
+            if (!currentInteractAction && Math.hypot(player.x - GAME_CONFIG.PORTAL_POS.x, player.z - GAME_CONFIG.PORTAL_POS.z) < GAME_CONFIG.PORTAL_POS.radius) {
+                currentInteractAction = { type: 'enter_boss', icon: '🌀', label: '傳送至深淵暴君領域 [E]' };
+            }
+            if (!currentInteractAction && biome.id === 'lake' && player.thirst < 98) {
+                currentInteractAction = { type: 'drink_lake', icon: '💧', label: '飲用清涼月光湖水 [E]' };
+            }
+        } else {
+            const ba = GAME_CONFIG.BOSS_ARENA;
+            if (Math.hypot(player.x - ba.x, player.z - (ba.z + 24)) < 7.5) {
+                currentInteractAction = {
+                    type: 'exit_boss',
+                    icon: bossState.alive ? '🔒' : '✨',
+                    label: bossState.alive ? '擊敗暴君解除封印方可離開' : '傳送返回主世界 [E]'
+                };
+            }
+        }
+        if (currentInteractAction) {
+            dom.interactPrompt.style.display = 'block';
+            dom.interactIcon.textContent = currentInteractAction.icon;
+            dom.interactLabel.textContent = currentInteractAction.label;
+        } else {
+            dom.interactPrompt.style.display = 'none';
+        }
+
+        // 首次探索地標獎勵判定
+        for (const lm of LANDMARKS) {
+            if (!player.discovered[lm.id] && Math.hypot(player.x - lm.x, player.z - lm.z) < lm.r) {
+                player.discovered[lm.id] = true;
+                player.money += lm.reward;
+                playPickupSound();
+                showToast(`🗺️ 發現新地點：${lm.name}！探索獎勵 +$${lm.reward}`, 3200);
+            }
+        }
+
+        // 5. 喪屍生怪計時（依區域密度調整，低於 20 隻時自動加速補怪）
+        const densityMult = biome.id === 'city' ? 0.55 : (biome.id === 'forest' ? 0.78 : 1.15);
+        const lowCountMult = zombies.length < GAME_CONFIG.ENEMIES.MIN_ZOMBIES ? 0.35 : 1.0; // ★ 新增
+        spawnTimer += dt;
+        if (spawnTimer >= GAME_CONFIG.ENEMIES.SPAWN_INTERVAL_BASE * densityMult * lowCountMult) {
+            spawnTimer = 0;
+            spawnZombieNearPlayer();
+        }
+
+
+        for (let i = zombies.length - 1; i >= 0; i--) {
+            const z = zombies[i];
+            const distP = Math.hypot(player.x - z.x, player.z - z.z);
+            if (distP > GAME_CONFIG.ENEMIES.DESPAWN_DIST) {
+                scene.remove(z.mesh); zombies.splice(i, 1); continue;
+            }
+            const chasing = !inSafe && distP < 58;
+            let dirX = 0, dirZ = 0, spd = z.def.speed;
+            if (chasing) {
+                dirX = (player.x - z.x) / (distP || 1);
+                dirZ = (player.z - z.z) / (distP || 1);
+            } else {
+                z.patrolTimer -= dt;
+                if (z.patrolTimer <= 0) { z.patrolAngle = Math.random() * Math.PI * 2; z.patrolTimer = 2.5 + Math.random() * 3.5; }
+                dirX = Math.cos(z.patrolAngle); dirZ = Math.sin(z.patrolAngle); spd *= 0.42;
+            }
+
+            const nextX = z.x + dirX * spd * dt, nextZ = z.z + dirZ * spd * dt;
+            // 若即將踏入任何安全區結界，立刻轉向遠離結界
+            const hitSz = getSafezoneAt(nextX, nextZ, 1.5);
+            if (hitSz) {
+                const awayA = Math.atan2(z.z - hitSz.z, z.x - hitSz.x);
+                z.x += Math.cos(awayA) * spd * dt;
+                z.z += Math.sin(awayA) * spd * dt;
+                z.patrolAngle = awayA;
+            } else {
+                z.x = nextX; z.z = nextZ;
+            }
+            resolveHorizontalCollisions(z, 0.55 * z.scale, z.y);
+            z.y = getTerrainHeight(z.x, z.z);
+            z.mesh.position.set(z.x, z.y, z.z);
+            z.mesh.rotation.y = Math.atan2(dirX, dirZ);
+            z.walkPhase += dt * spd * 2.2;
+            z.mesh.userData.legL.rotation.x = Math.sin(z.walkPhase) * 0.55;
+            z.mesh.userData.legR.rotation.x = -Math.sin(z.walkPhase) * 0.55;
+
+            // 攻擊判定（近戰揮擊 或 劇毒噴吐者遠程酸液球）
+            if (chasing && nowMs - z.lastAttack > (z.def.ranged ? 2400 : 1150)) {
+                if (!z.def.ranged && distP < 2.2 * z.scale) {
+                    z.lastAttack = nowMs;
+                    playZombieGrowl();
+                    damagePlayer(z.def.dmg, false);
+                } else if (z.def.ranged && distP < 24 && distP > 4) {
+                    z.lastAttack = nowMs;
+                    const start = new THREE.Vector3(z.x, z.y + 1.5, z.z);
+                    const aim = new THREE.Vector3(player.x - z.x, player.y + 1.1 - (z.y + 1.5), player.z - z.z).normalize().multiplyScalar(18);
+                    spawnProjectile('acid', start, aim, z.def.dmg);
+                }
+            }
+        }
+
+        // 6. 深淵暴君 Boss AI 與雙重特殊技能（地面暗影震盪波 + 追蹤暗影能量球）
+        if (!bossState.alive) {
+            bossState.respawnTimer = Math.max(0, bossState.respawnTimer - dt);
+            if (bossState.respawnTimer <= 0) {
+                bossState.alive = true; bossState.hp = bossState.maxHp;
+                bossState.x = GAME_CONFIG.BOSS_ARENA.x; bossState.z = GAME_CONFIG.BOSS_ARENA.z - 12;
+                if (bossState.mesh) { bossState.mesh.visible = true; bossState.mesh.position.set(bossState.x, 0, bossState.z); }
+                if (returnPortalMat) returnPortalMat.color.setHex(0xef4444);
+            }
+        } else if (player.inBossRealm && bossState.mesh) {
+            const dx = player.x - bossState.x, dz = player.z - bossState.z;
+            const d = Math.hypot(dx, dz) || 1;
+            if (d > 3.2) {
+                bossState.x += (dx / d) * GAME_CONFIG.ENEMIES.BOSS_SPEED * dt;
+                bossState.z += (dz / d) * GAME_CONFIG.ENEMIES.BOSS_SPEED * dt;
+            }
+            bossState.mesh.position.set(bossState.x, 0, bossState.z);
+            bossState.mesh.rotation.y = Math.atan2(dx, dz);
+            bossState.walkPhase += dt * 5;
+            bossState.mesh.userData.armL.rotation.x = Math.sin(bossState.walkPhase) * 0.6;
+            bossState.mesh.userData.armR.rotation.x = -Math.sin(bossState.walkPhase) * 0.6;
+
+            if (d < 4.2 && nowMs - bossState.lastAttack > 1350) {
+                bossState.lastAttack = nowMs;
+                playBossRoar();
+                damagePlayer(GAME_CONFIG.ENEMIES.BOSS_MELEE_DMG, false);
+            }
+            if (nowMs - bossState.lastSkill > 4800) {
+                bossState.lastSkill = nowMs;
+                if (Math.random() < 0.5) {
+                    // 技能一：擴散地面暗影震盪波（跳躍即可閃避）
+                    spawnProjectile('shockwave', new THREE.Vector3(bossState.x, 0.25, bossState.z), new THREE.Vector3(), GAME_CONFIG.ENEMIES.BOSS_SHOCKWAVE_DMG);
+                    showToast('⚠️ 深淵暴君施放暗影震盪波！快跳起來閃避！', 1600);
+                } else {
+                    // 技能二：追蹤暗影能量球
+                    const start = new THREE.Vector3(bossState.x, 3.4, bossState.z);
+                    const vel = new THREE.Vector3(dx, (player.y + 1.2) - 3.4, dz).normalize().multiplyScalar(15);
+                    spawnProjectile('boss_orb', start, vel, GAME_CONFIG.ENEMIES.BOSS_ORB_DMG);
+                }
+            }
+        }
+
+        // 7. 投射物更新（RPG 火箭、手榴彈、酸液、Boss 雙技能）
+        for (let i = projectiles.length - 1; i >= 0; i--) {
+            const p = projectiles[i];
+            p.life -= dt;
+            if (p.kind === 'shockwave') {
+                p.radius += 16 * dt;
+                p.mesh.scale.setScalar(p.radius);
+                const dp = Math.hypot(player.x - p.mesh.position.x, player.z - p.mesh.position.z);
+                if (!p.hitPlayer && Math.abs(dp - p.radius * 1.3) < 1.3 && player.y < 1.0) {
+                    p.hitPlayer = true;
+                    damagePlayer(p.dmg, false);
+                }
+                if (p.radius > 24 || p.life <= 0) { scene.remove(p.mesh); projectiles.splice(i, 1); }
+                continue;
+            }
+            if (p.kind === 'grenade') p.vel.y -= 20 * dt;
+            if (p.kind === 'boss_orb') {
+                const toP = new THREE.Vector3(player.x - p.mesh.position.x, player.y + 1.1 - p.mesh.position.y, player.z - p.mesh.position.z).normalize();
+                p.vel.lerp(toP.multiplyScalar(15), dt * 2.2);
+            }
+            p.mesh.position.addScaledVector(p.vel, dt);
+            const pos = p.mesh.position;
+            const gy = getTerrainHeight(pos.x, pos.z);
+
+            let remove = p.life <= 0;
+            if (p.kind === 'grenade' && pos.y <= gy + 0.25) {
+                pos.y = gy + 0.25; p.vel.y *= -0.35; p.vel.x *= 0.65; p.vel.z *= 0.65;
+            }
+            if (p.kind === 'grenade' && p.life <= 0) {
+                explodeAt(pos, GAME_CONFIG.COMBAT.GRENADE_RADIUS, p.dmg, false);
+                remove = true;
+            } else if (p.kind === 'rocket') {
+                const hitZ = zombies.some(z => Math.hypot(z.x - pos.x, z.z - pos.z) < 1.4 && Math.abs(z.y + 1.1 - pos.y) < 1.5);
+                const hitB = bossState.alive && player.inBossRealm && Math.hypot(bossState.x - pos.x, bossState.z - pos.z) < 2.2 && pos.y < 5.5;
+                if (pos.y <= gy + 0.25 || checkPointHitCollider(pos.x, pos.y, pos.z) || hitZ || hitB || remove) {
+                    explodeAt(pos, GAME_CONFIG.COMBAT.RPG_RADIUS, p.dmg, true);
+                    remove = true;
+                }
+            } else if (p.kind === 'acid' || p.kind === 'boss_orb') {
+                if (Math.hypot(player.x - pos.x, (player.y + 1.1) - pos.y, player.z - pos.z) < 1.35) {
+                    if (!inSafe) {
+                        damagePlayer(p.dmg, false);
+                        if (p.kind === 'acid') player.poisonTimer = 6.0;
+                    }
+                    remove = true;
+                } else if (pos.y <= gy || checkPointHitCollider(pos.x, pos.y, pos.z)) {
+                    remove = true;
+                }
+            }
+            if (remove) { scene.remove(p.mesh); projectiles.splice(i, 1); }
+        }
+
+        // 8. 3D 掉落物旋轉與磁吸自動拾取
+        for (let i = lootDrops.length - 1; i >= 0; i--) {
+            const l = lootDrops[i];
+            l.phase += dt * 3;
+            l.box.rotation.y += dt * 2.2;
+            l.box.position.y = 0.55 + Math.sin(l.phase) * 0.14;
+            if (l.cooldown > 0) { l.cooldown -= dt; continue; }
+            const dx = player.x - l.x, dz = player.z - l.z;
+            const d = Math.hypot(dx, dz);
+            if (d < GAME_CONFIG.LOOT.MAGNET_DIST) {
+                const pull = Math.min(1, dt * 11);
+                l.x += dx * pull; l.z += dz * pull;
+                l.group.position.set(l.x, getTerrainHeight(l.x, l.z), l.z);
+                if (d < 1.25) {
+                    if (l.kind === 'cash') {
+                        player.money += l.amount;
+                        showToast(`💵 拾取現金 +$${l.amount}`, 1100);
+                    } else if (l.kind === 'ammo_pack') {
+                        const w = getCurrentWeapon();
+                        if (w.magSize > 0) {
+                            player.reserveAmmo[w.id] = Math.min(w.reserveMax, (player.reserveAmmo[w.id] || 0) + w.magSize);
+                            showToast(`🔫 補充 ${w.name} 彈藥 +${w.magSize}`, 1200);
+                        } else {
+                            player.inventory.ammo_pack = (player.inventory.ammo_pack || 0) + 1;
+                            showToast('🔫 拾取 通用彈藥箱', 1200);
+                        }
+                    } else {
+                        player.inventory[l.kind] = (player.inventory[l.kind] || 0) + l.amount;
+                        const def = ITEM_DEFS[l.kind];
+                        if (def) showToast(`${def.icon} 拾取 ${def.name} ×${l.amount}`, 1200);
+                    }
+                    playPickupSound();
+                    scene.remove(l.group);
+                    lootDrops.splice(i, 1);
+                    updateHUD(false);
+                }
+            }
+        }
+
+        // 9. 爆炸與噴濺粒子更新、傳送門旋轉、細雨跟隨
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const pt = particles[i];
+            pt.life -= dt;
+            pt.vy -= 14 * dt;
+            pt.mesh.position.x += pt.vx * dt; pt.mesh.position.y += pt.vy * dt; pt.mesh.position.z += pt.vz * dt;
+            if (pt.life <= 0) { scene.remove(pt.mesh); particles.splice(i, 1); }
+        }
+        if (portalRingMesh) portalRingMesh.rotation.z += dt * 1.4;
+        if (returnPortalRingMesh) returnPortalRingMesh.rotation.z -= dt * 1.6;
+        if (rainPoints) {
+            const posAttr = rainPoints.geometry.attributes.position;
+            for (let i = 0; i < posAttr.count; i++) {
+                let ry = posAttr.getY(i) - 22 * dt;
+                if (ry < 0) ry = 24;
+                posAttr.setY(i, ry);
+            }
+            posAttr.needsUpdate = true;
+            rainPoints.position.set(player.x, player.y, player.z);
+        }
+
+        // 10. 商店特惠倒數、戰爭迷霧更新與自動存檔
+        shopDealTimer -= dt;
+        if (shopDealTimer <= 0) refreshShopDeals();
+        if (activeModal === 'shop-modal') {
+            const m = String(Math.floor(shopDealTimer / 60)).padStart(2, '0');
+            const s = String(Math.floor(shopDealTimer % 60)).padStart(2, '0');
+            document.getElementById('shop-deal-timer').textContent = `${m}:${s}`;
+        }
+
+        autoSaveTimer += dt;
+        if (autoSaveTimer >= 20) { autoSaveTimer = 0; saveGameProgress(true); }
+    }
+
+    // 主渲染迴圈（內建 HUD／雷達節流與即時 FPS 計算）
+    function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        fpsFrames++; fpsClock += dt;
+        if (fpsClock >= 0.5) {
+            dom.fps.textContent = `${Math.round(fpsFrames / fpsClock)} FPS`;
+            fpsFrames = 0; fpsClock = 0;
+        }
+
+        if (isGameRunning && !isPaused) {
+            updateSimulation(dt, now);
+            hudTimer += dt;
+            if (hudTimer >= GAME_CONFIG.QUALITY_PRESETS[qualityLevel].hudInterval) {
+                hudTimer = 0;
+                updateFogOfWar();
+                updateHUD(true);
+            }
+        }
+        renderer.render(scene, camera);
+    }
+
+    /* =========================================================================
+       程式啟動入口
+       ========================================================================= */
+    initWeaponAmmo();
+    refreshShopDeals();
+    initThreeEngine();
+    bindAllUIAndControls();
+    setControlMode(controlMode);
+    if (localStorage.getItem(SAVE_KEY)) {
+        document.getElementById('btn-start-continue').style.display = 'block';
+    }
+    requestAnimationFrame(animate);
+    </script>
+</body>
+</html>
