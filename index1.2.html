@@ -589,8 +589,8 @@
 
         // --- 5. 喪屍生怪與 Boss 數值參數 ---
         ENEMIES: {
-            MAX_ZOMBIES: 50,               // 地圖同時存在的最大普通喪屍數量（調低可提升效能）
-            INITIAL_ZOMBIES: 24,           // ★ 新增：開局立刻生成的喪屍數量
+            MAX_ZOMBIES: 40,               // 地圖同時存在的最大普通喪屍數量（調低可提升效能）
+            INITIAL_ZOMBIES: 20,           // ★ 新增：開局立刻生成的喪屍數量
             MIN_ZOMBIES: 20,               // ★ 新增：場上低於此數量時自動加快補怪
             SPAWN_MIN_DIST: 30,            // 喪屍距離玩家的最小生成距離（公尺）
             SPAWN_MAX_DIST: 130,           // 喪屍距離玩家的最大生成距離（公尺））
@@ -2711,8 +2711,6 @@
             player.armor = Math.max(player.armor, 40);
             player.hunger = Math.max(player.hunger, 60);
             player.thirst = Math.max(player.thirst, 60);
-            player.poisonTimer = 0;
-            closeAllModals(true);
             player.poisonTimer = 0;
             if (zombies.length < GAME_CONFIG.ENEMIES.MIN_ZOMBIES) {
                 spawnInitialZombies(GAME_CONFIG.ENEMIES.MIN_ZOMBIES); // ★ 新增：確保重生後有怪可打
