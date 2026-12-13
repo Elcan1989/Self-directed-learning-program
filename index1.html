@@ -545,7 +545,7 @@
             START_ARMOR: 50,           // 新遊戲初始護甲值
             START_MONEY: 250,          // 新遊戲初始現金
             WALK_SPEED: 7.4,           // 一般行走速度（公尺/秒）
-            SPRINT_SPEED: 11.6,        // 衝刺奔跑速度（公尺/秒）
+            SPRINT_SPEED: 13.0,        // 衝刺奔跑速度（公尺/秒）
             JUMP_FORCE: 9.2,           // 跳躍初速度
             GRAVITY: 23.5,             // 重力加速度（越大掉落越快）
             ROAD_SPEED_MULT: 1.18,     // 走在柏油公路上的速度加成倍率 (+18%)
@@ -584,15 +584,15 @@
 
         // --- 5. 喪屍生怪與 Boss 數值參數 ---
         ENEMIES: {
-            MAX_ZOMBIES: 34,               // 地圖同時存在的最大普通喪屍數量（調低可提升效能）
-            SPAWN_MIN_DIST: 35,            // 喪屍距離玩家的最小生成距離（公尺）
+            MAX_ZOMBIES: 50,               // 地圖同時存在的最大普通喪屍數量（調低可提升效能）
+            SPAWN_MIN_DIST: 30,            // 喪屍距離玩家的最小生成距離（公尺）
             SPAWN_MAX_DIST: 130,           // 喪屍距離玩家的最大生成距離（公尺）
             DESPAWN_DIST: 165,             // 超過此距離自動回收喪屍以節省效能
-            SPAWN_INTERVAL_BASE: 2.6,      // 基礎生怪間隔（秒，城市更短、草原更長）
+            SPAWN_INTERVAL_BASE: 1.5,      // 基礎生怪間隔（秒，城市更短、草原更長）
             BOSS_MAX_HP: 1600,             // 深淵暴君 Boss 最大生命值
-            BOSS_SPEED: 5.8,               // Boss 移動速度
+            BOSS_SPEED: 4.7,               // Boss 移動速度
             BOSS_MELEE_DMG: 34,            // Boss 近戰重擊傷害
-            BOSS_SHOCKWAVE_DMG: 28,        // Boss 地面暗影震盪波傷害（跳起可躲避）
+            BOSS_SHOCKWAVE_DMG: 15,        // Boss 地面暗影震盪波傷害（跳起可躲避）
             BOSS_ORB_DMG: 24,              // Boss 追蹤暗影能量球傷害
             BOSS_RESPAWN_TIME: 120         // Boss 擊敗後重生冷卻（秒）
         },
