@@ -553,7 +553,7 @@
             SPRINT_SPEED: 13.0,        // 衝刺奔跑速度（公尺/秒）
             JUMP_FORCE: 9.2,           // 跳躍初速度
             GRAVITY: 23.5,             // 重力加速度（越大掉落越快）
-            ROAD_SPEED_MULT: 1.18,     // 走在柏油公路上的速度加成倍率 (+18%)
+            ROAD_SPEED_MULT: 1.25,     // 走在柏油公路上的速度加成倍率 (+25%)
             WATER_SPEED_MULT: 0.70,    // 涉水時的移動速度倍率 (-30%)
             DESERT_SPEED_MULT: 0.90    // 沙漠與高山坡地的移動速度倍率 (-10%)
         },
@@ -569,7 +569,7 @@
             WELL_FED_THRESHOLD: 80,        // 飽食與飲水皆高於此值時觸發自然回血
             WELL_FED_HEAL_PER_SEC: 1.5,    // 吃飽喝足時每秒自動回血量
             STARVE_DMG_PER_SEC: 2.5,       // 飢餓或脫水歸零時（野外）每秒扣血量
-            POISON_DMG_PER_SEC: 4.0        // 中毒 Debuff 時每秒扣血量
+            POISON_DMG_PER_SEC: 4.0        // 中毒 Debuff 時每秒扣血量(player.poisonTimer=>中毒秒數)
         },
 
         // --- 4. 戰鬥、爆頭、手榴彈與 RPG 火箭跳參數 ---
@@ -2222,15 +2222,15 @@
         // Buff 與 Debuff 徽章列更新
         const badges = [];
         if (player.hunger >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD && player.thirst >= GAME_CONFIG.SURVIVAL.WELL_FED_THRESHOLD)
-            badges.push('<span class="px-2 py-0.5 rounded-full bg-emerald-900/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold">💚 飽足回血</span>');
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-emerald-900/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-bold">💖 飽足回血</span>');
         if (player.speedBuffTimer > 0)
             badges.push(`<span class="px-2 py-0.5 rounded-full bg-sky-900/90 border border-sky-400/60 text-sky-200 text-[10px] font-bold">⚡ 能量加速 ${Math.ceil(player.speedBuffTimer)}s</span>`);
         if (biome.id === 'road')
-            badges.push('<span class="px-2 py-0.5 rounded-full bg-slate-800/90 border border-amber-400/50 text-amber-200 text-[10px] font-bold">🛣️ 公路加速</span>');
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-slate-800/90 border border-amber-400/50 text-amber-200 text-[10px] font-bold">🛣️ 公路疾行(25%)</span>');
         if (biome.id === 'lake')
-            badges.push('<span class="px-2 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold">🌊 涉水減速</span>');
+            badges.push('<span class="px-2 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold">🌊 涉水減速(-30%)</span>');
         if (player.poisonTimer > 0)
-            badges.push(`<span class="px-2 py-0.5 rounded-full bg-lime-950/90 border border-lime-400 text-lime-300 text-[10px] font-bold">🧪 劇毒侵蝕 ${Math.ceil(player.poisonTimer)}s</span>`);
+            badges.push(`<span class="px-2 py-0.5 rounded-full bg-lime-950/90 border border-lime-400 text-lime-300 text-[10px] font-bold">🧪 劇毒侵蝕(快使用) ${Math.ceil(player.poisonTimer)}s</span>`);
         dom.buffsBar.innerHTML = badges.join('');
 
         // 頂部安全區、Boss 獨立血條與生存警告
@@ -3165,7 +3165,7 @@
                 if (Math.hypot(player.x - pos.x, (player.y + 1.1) - pos.y, player.z - pos.z) < 1.35) {
                     if (!inSafe) {
                         damagePlayer(p.dmg, false);
-                        if (p.kind === 'acid') player.poisonTimer = 6.0;
+                        if (p.kind === 'acid') player.poisonTimer = 6.0; // 中毒時間6s
                     }
                     remove = true;
                 } else if (pos.y <= gy || checkPointHitCollider(pos.x, pos.y, pos.z)) {
